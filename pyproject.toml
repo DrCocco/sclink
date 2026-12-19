@@ -1,0 +1,18 @@
+[project]
+name = "denon-linux"
+version = "0.1.0"
+description = "Bridge between Linux (Mixxx) and Denon DJ SC2900/SC3900 media players: Engine 1.x database, USB export and PC-Link"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+denon-linux = "denon_linux.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

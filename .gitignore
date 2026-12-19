@@ -1,0 +1,27 @@
+# Proprietary Denon installers and extracted binaries
+*.zip
+*.dmg
+*.exe
+*.msi
+*.cab
+extracted/
+# Personal reference data (libraries, pcaps, USB snapshots)
+samples/
+*.pcap
+*.pcapng
+# Audio
+*.mp3
+*.m4a
+*.aac
+*.wav
+*.aif
+*.aiff
+*.flac
+# Python
+__pycache__/
+.venv/
+*.egg-info/
+.pytest_cache/
+# Ghidra
+*.gpr
+*.rep/
