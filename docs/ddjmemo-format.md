@@ -23,4 +23,11 @@ then chunks: char tag[4], u32 len, u8 data[len]
 
 Samples: `samples/ddjmemo/` (gitignored). In 400 random tracks from the Mac library only one had hot cues set.
 Units: BEAT positions grow up to about 171000 for a 196.6 s track, so they are ms; cue positions are assumed to use the same unit.
+## Who writes it
+- **Engine desktop** writes the `.mac` (analysis, and cues set in Engine).
+- **SC2900 in PC-Link mode does not persist cues.** Test of 2026-12-19 (`samples/hotcue.pcap`): hot cues 1/2 set on the player, then
+  another track loaded. The player made only NFS GETATTR/LOOKUP/READ calls, no WRITE/CREATE and no new UFCB command, and the cues were gone
+  after reloading. It reads `.DDJMEMO/<name>.mac` (looked up even when absent) before the audio.
+- Not tested yet: whether the player writes cues back to a `.mac` on a USB drive.
+
 TODO: confirm with a track whose cue was set at a known time, and check how WAVE/WVCL are computed.

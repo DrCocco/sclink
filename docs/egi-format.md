@@ -60,7 +60,7 @@ String masters (ART, ALB, GNR, PTH, FNM, CMM, MSK, LBL, MSC_TITLE) store NUL-ter
 | 4 | comment id → CMM_MST | |
 | 5 | key id → MSK_MST | |
 | 6 | BPM + 1 | |
-| 7 | play count + 1 | inferred |
+| 7 | play count + 1 | confirmed: went from 3 to 4 after a play via PC-Link |
 | 8 | year + 1 | |
 | 9 | date added | `day | month0 << 8 | year << 16` (month 0-based) |
 | 10 | duration s + 1 | inferred |
