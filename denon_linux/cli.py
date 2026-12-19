@@ -76,6 +76,39 @@ def cmd_dump(args) -> int:
     return 0
 
 
+def cmd_import_mixxx(args) -> int:
+    from .mixxx.importer import run_import
+
+    path_map = []
+    for m in args.map or []:
+        old, sep, new = m.partition("=")
+        if not sep:
+            print(f"bad --map {m!r}, expected OLD=NEW", file=sys.stderr)
+            return 2
+        path_map.append((old, new))
+    only = set(args.only) if args.only else None
+    r = run_import(
+        args.source,
+        Path(args.db) if args.db else None,
+        path_map,
+        only,
+        playlists=not args.no_playlists,
+        crates=not args.no_crates,
+        overwrite_cues=args.overwrite_cues,
+        dry_run=args.dry_run,
+    )
+    print(
+        f"{'[dry run] ' if args.dry_run else ''}matched {r.matched} tracks, "
+        f"{r.playlists} playlists, {r.crates} crates, {r.cues} hot cues/loops on {r.tracks_with_cues} tracks, "
+        f"{r.playcounts} play counts updated"
+    )
+    if r.unmatched:
+        print(f"{len(r.unmatched)} tracks referenced by imported lists not found in Mixxx, e.g.:", file=sys.stderr)
+        for u in r.unmatched[:10]:
+            print("   ", u, file=sys.stderr)
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="denon-linux", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -87,8 +120,18 @@ def main(argv=None) -> int:
     d.add_argument("--base", help="prefix for track paths in m3u (default: the drive root)")
     d.set_defaults(func=cmd_dump)
 
+    im = sub.add_parser("import-mixxx", help="import Engine playlists, crates, cues and play counts into Mixxx")
+    im.add_argument("source", help="drive mount point or folder containing DENONDJ2")
+    im.add_argument("--map", action="append", metavar="OLD=NEW", help="rewrite track path prefixes (repeatable)")
+    im.add_argument("--only", action="append", metavar="NAME", help="import only these playlists/crates (repeatable)")
+    im.add_argument("--db", help="Mixxx database (default ~/.mixxx/mixxxdb.sqlite)")
+    im.add_argument("--no-playlists", action="store_true")
+    im.add_argument("--no-crates", action="store_true")
+    im.add_argument("--overwrite-cues", action="store_true", help="replace cues already set in Mixxx")
+    im.add_argument("--dry-run", action="store_true")
+    im.set_defaults(func=cmd_import_mixxx)
+
     for name, help_ in (
-        ("import-engine", "import Engine playlists/crates into Mixxx (TODO)"),
         ("export-usb", "build an Engine Target on a USB drive from Mixxx (TODO)"),
         ("pclink", "PC-Link server for SC2900/SC3900 (TODO)"),
     ):
