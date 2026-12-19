@@ -21,3 +21,5 @@ def test_bam_bam_cues():
 
 def test_path_for():
     assert Memo.path_for("/a/b/06 Bam Bam.m4a") == Path("/a/b/.DDJMEMO/06 Bam Bam.mac")
+    assert Memo.path_for("/a/x.MP3") == Path("/a/.DDJMEMO/x.mmp")
+    assert Memo.path_for("/a/x.wav") == Path("/a/.DDJMEMO/x.maa")

@@ -1,4 +1,4 @@
-"""Engine 1.x per-track analysis sidecar: <track dir>/.DDJMEMO/<track stem>.mac
+"""Engine 1.x per-track analysis sidecar: <track dir>/.DDJMEMO/<track stem><memo ext> (see MEMO_EXT)
 
 See docs/ddjmemo-format.md. Little-endian: "MEMO", u32 size, then chunks (tag[4], u32 len, data).
 Positions are milliseconds (beat-snapped by Engine); the matching *B chunks hold BPM x 10.
@@ -10,6 +10,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 UNSET = -1
+
+# Engine's DDJAudioFileExtension::GetType -> MemoFileExtension::GetExtension (same type ids).
+# Yes, wav -> .maa and aac -> .mwv: that is what the binary does.
+MEMO_EXT = {
+    ".mp3": ".mmp",
+    ".wav": ".maa",
+    ".m4a": ".mac",
+    ".mp4": ".map",
+    ".aac": ".mwv",
+    ".aif": ".maf",
+    ".aiff": ".mff",
+}
 
 
 @dataclass
@@ -28,7 +40,10 @@ class Memo:
     @staticmethod
     def path_for(audio: str | Path) -> Path:
         audio = Path(audio)
-        return audio.parent / ".DDJMEMO" / (audio.stem + ".mac")
+        ext = MEMO_EXT.get(audio.suffix.lower())
+        if ext is None:
+            raise ValueError(f"unsupported audio format: {audio.suffix}")
+        return audio.parent / ".DDJMEMO" / (audio.stem + ext)
 
     @classmethod
     def parse(cls, data: bytes) -> "Memo":
@@ -71,5 +86,8 @@ class Memo:
 
     @classmethod
     def for_audio(cls, audio: str | Path) -> "Memo | None":
-        p = cls.path_for(audio)
+        try:
+            p = cls.path_for(audio)
+        except ValueError:
+            return None
         return cls.read(p) if p.exists() else None

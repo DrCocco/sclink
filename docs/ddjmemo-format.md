@@ -23,6 +23,22 @@ then chunks: char tag[4], u32 len, u8 data[len]
 
 Samples: `samples/ddjmemo/` (gitignored). In 400 random tracks from the Mac library only one had hot cues set.
 Units: BEAT positions grow up to about 171000 for a 196.6 s track, so they are ms; cue positions are assumed to use the same unit.
+## File name
+`<audio dir>/.DDJMEMO/<audio stem><ext>`. The extension depends on the audio format, as set by
+`DDJAudioFileExtension::GetType` → `MemoFileExtension::GetExtension` in the Engine binary:
+
+| audio | memo |
+|---|---|
+| .mp3 | .mmp |
+| .wav | .maa |
+| .m4a | .mac |
+| .mp4 | .map |
+| .aac | .mwv |
+| .aif | .maf |
+| .aiff | .mff |
+
+Seen in real libraries: .mmp and .mac.
+
 ## Who writes it
 - **Engine desktop** writes the `.mac` (analysis, and cues set in Engine).
 - **SC2900 in PC-Link mode does not persist cues.** Test of 2026-12-19 (`samples/hotcue.pcap`): hot cues 1/2 set on the player, then
