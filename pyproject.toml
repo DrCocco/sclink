@@ -3,7 +3,9 @@ name = "denon-linux"
 version = "0.1.0"
 description = "Bridge between Linux (Mixxx) and Denon DJ SC2900/SC3900 media players: Engine 1.x database, USB export and PC-Link"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "mutagen>=1.48.1",
+]
 
 [project.scripts]
 denon-linux = "denon_linux.cli:main"

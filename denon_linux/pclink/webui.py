@@ -8,17 +8,80 @@ API (JSON):
   POST /api/cursor           {player, index}                            move the player's selection
   POST /api/load             {player, path, force}                      load a track
   POST /api/reload-library   re-read the Mixxx database
+  GET  /api/cover?path=...   cover art: embedded in the file, else Engine's .DDJMEMO artwork, else cover.jpg
 """
 from __future__ import annotations
 
 import json
 import logging
 import sqlite3
+from collections import OrderedDict
 from pathlib import Path
 
 log = logging.getLogger("pclink.webui")
 
 STATE_NAMES = {1: "play", 2: "pausa", 3: "cue"}
+FOLDER_IMAGES = ("cover", "folder", "front", "album", "artwork")
+_cover_cache: OrderedDict[str, tuple[str, bytes] | None] = OrderedDict()
+
+
+def _sniff(data: bytes) -> str:
+    return "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+
+
+def _embedded_cover(path: Path) -> bytes | None:
+    try:
+        import mutagen
+        from mutagen.id3 import ID3
+        from mutagen.mp4 import MP4
+    except ImportError:
+        return None
+    try:
+        f = mutagen.File(path)
+    except Exception:
+        return None
+    if f is None:
+        return None
+    if isinstance(f, MP4):
+        covr = (f.tags or {}).get("covr")
+        return bytes(covr[0]) if covr else None
+    if getattr(f, "pictures", None):  # FLAC
+        return f.pictures[0].data
+    tags = f.tags
+    if isinstance(tags, ID3):  # mp3, aiff, wav
+        pics = tags.getall("APIC")
+        front = [p for p in pics if p.type == 3]
+        return (front or pics)[0].data if pics else None
+    return None
+
+
+def find_cover(path: Path) -> tuple[str, bytes] | None:
+    key = str(path)
+    if key in _cover_cache:
+        _cover_cache.move_to_end(key)
+        return _cover_cache[key]
+    data = _embedded_cover(path)
+    if data is None:
+        try:
+            from ..egi.memo import Memo
+
+            m = Memo.for_audio(path)
+            data = m.artwork_jpeg if m is not None and m.artwork_jpeg else None
+        except Exception:
+            data = None
+    if data is None:
+        try:
+            for e in sorted(path.parent.iterdir()):
+                if e.suffix.lower() in (".jpg", ".jpeg", ".png") and e.stem.lower() in FOLDER_IMAGES:
+                    data = e.read_bytes()
+                    break
+        except OSError:
+            pass
+    out = (_sniff(data), data) if data else None
+    _cover_cache[key] = out
+    while len(_cover_cache) > 400:
+        _cover_cache.popitem(last=False)
+    return out
 
 
 def _json(obj, status: int = 200):
@@ -79,6 +142,14 @@ def handle(srv, method: str, path: str, query: dict, body: bytes):
         return _json(library_json(srv))
     if method == "GET" and path == "/api/players":
         return _json(players_json(srv))
+    if method == "GET" and path == "/api/cover":
+        p = (query.get("path") or [""])[0]
+        if p not in srv.library._by_path:
+            return _err("not found", 404)
+        c = find_cover(Path(p))
+        if c is None:
+            return 200, "image/svg+xml", NO_COVER.encode()
+        return 200, c[0], c[1]
     if method != "POST":
         return _err("not found", 404)
     try:
@@ -114,6 +185,9 @@ def handle(srv, method: str, path: str, query: dict, body: bytes):
         return _json({"ok": True, "tracks": len(srv.library._by_id)})
     return _err("not found", 404)
 
+
+NO_COVER = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#22262b"/>
+<circle cx="20" cy="20" r="11" fill="none" stroke="#3a4047" stroke-width="2"/><circle cx="20" cy="20" r="2.5" fill="#3a4047"/></svg>"""
 
 PAGE = r"""<!DOCTYPE html>
 <html lang="it">
@@ -186,6 +260,22 @@ tr.loaded td.title { font-weight: 600; }
          border: 1px solid var(--line); padding: 10px 14px; border-radius: 8px; display: none; gap: 10px; align-items: center; }
 #toast.show { display: flex; }
 .hint { color: var(--dim); font-size: 12px; padding: 20px; }
+td.cover { width: 40px; padding: 2px 4px 2px 0; }
+td.cover img { width: 30px; height: 30px; border-radius: 3px; object-fit: cover; display: block; background: var(--panel2); }
+tbody tr[draggable] { cursor: grab; }
+.player img.cover { width: 42px; height: 42px; border-radius: 4px; object-fit: cover; flex: none; background: var(--panel); }
+.player.drop { border-color: var(--p3); box-shadow: 0 0 0 2px var(--p3) inset; }
+.player.drop.busy { border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn) inset; }
+.player .move { display: flex; flex-direction: column; gap: 2px; visibility: hidden; }
+.player:hover .move { visibility: visible; }
+.player .move button { padding: 0 5px; font-size: 10px; line-height: 14px; }
+.dragging .player { border-style: dashed; }
+#preview { position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); padding: 12px 14px;
+           margin-top: 12px; display: none; }
+#preview.show { display: block; }
+#preview img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; background: var(--panel2); }
+#preview .t { font-weight: 600; margin-top: 8px; }
+#preview .a { color: var(--dim); font-size: 12px; margin-top: 2px; }
 </style>
 </head>
 <body>
@@ -193,7 +283,8 @@ tr.loaded td.title { font-weight: 600; }
   <h1>denon-linux <span>PC-Link</span></h1>
   <div id="players"><span class="noplayer">nessun lettore collegato</span></div>
 </header>
-<aside id="sources"></aside>
+<aside><div id="sources"></div>
+  <div id="preview"><img id="pvImg" alt=""><div class="t" id="pvTitle"></div><div class="a" id="pvSub"></div></div></aside>
 <div id="filters">
   <input type="search" id="q" placeholder="Cerca titolo, artista, album…" autocomplete="off">
   <select id="genre"><option value="">Tutti i generi</option></select>
@@ -213,7 +304,7 @@ tr.loaded td.title { font-weight: 600; }
 const COLORS = ["--p1", "--p2", "--p3", "--p4"];
 const pcolor = n => `var(${COLORS[(n - 1) % 4]})`;
 const COLS = [
-  {k: "marks", t: "", cls: "marks", nosort: true},
+  {k: "marks", t: "", cls: "marks", nosort: true}, {k: "cover", t: "", cls: "cover", nosort: true},
   {k: "title", t: "Titolo", cls: "title"}, {k: "artist", t: "Artista"}, {k: "album", t: "Album"},
   {k: "genre", t: "Genere"}, {k: "bpm", t: "BPM", cls: "num"}, {k: "key", t: "Key"},
   {k: "duration", t: "Durata", cls: "num"}, {k: "played", t: "Suonata", cls: "num"},
@@ -223,6 +314,8 @@ let src = {kind: "all", id: null, name: "Tutte le tracce"};
 let sort = JSON.parse(localStorage.sort || '{"k": null, "dir": 1}');
 let openDirs = new Set(JSON.parse(localStorage.openDirs || "[]"));
 const $ = id => document.getElementById(id);
+const coverUrl = p => "/api/cover?path=" + encodeURIComponent(p);
+let order = JSON.parse(localStorage.order || "[]");  // player numbers, left to right
 const fmtDur = s => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 
@@ -405,7 +498,8 @@ function renderRows() {
     const marks = (c || []).map(n => `<span class="mark" style="background:${pcolor(n)}" title="selezione lettore ${n}">${n}</span>`).join("")
       + (l ? `<span title="caricata sul lettore ${l.join(", ")}">▶</span>` : "");
     const style = c ? ` style="--pc:${pcolor(c[0])}"` : "";
-    return `<tr data-i="${i}" class="${c ? "cursor" : ""}${l ? " loaded" : ""}"${style}>` + COLS.map(col => {
+    return `<tr data-i="${i}" draggable="true" class="${c ? "cursor" : ""}${l ? " loaded" : ""}"${style}>` + COLS.map(col => {
+      if (col.k === "cover") return `<td class="cover"><img loading="lazy" src="${coverUrl(t.path)}" alt=""></td>`;
       let v = col.k === "marks" ? marks : col.k === "duration" ? fmtDur(t.duration) : col.k === "bpm" ? (t.bpm || "")
             : col.k === "played" ? (t.played || "") : esc(t[col.k]);
       return `<td class="${col.cls || ""}" title="${col.k === "marks" ? "" : esc(t[col.k])}">${v}</td>`;
@@ -422,38 +516,103 @@ $("rows").addEventListener("click", e => {
   for (const p of players.filter(p => targets.has(p.player) && playerOnView(p))) api("/api/cursor", {player: p.player, index: i});
   setTimeout(pollPlayers, 100);
 });
+function preview(t) {
+  if (!t) return;
+  $("preview").classList.add("show");
+  const u = coverUrl(t.path);
+  if ($("pvImg").dataset.src !== u) { $("pvImg").src = u; $("pvImg").dataset.src = u; }
+  $("pvTitle").textContent = t.title;
+  $("pvSub").textContent = [t.artist, t.album, t.bpm ? t.bpm + " BPM" : "", t.key].filter(Boolean).join(" · ");
+}
+$("rows").addEventListener("mouseover", e => {
+  const tr = e.target.closest("tr"); if (tr) preview(view[Number(tr.dataset.i)]);
+});
+$("rows").addEventListener("mouseleave", () => {
+  const p = players.find(p => targets.has(p.player) && playerOnView(p));
+  if (p) preview(view[p.browser.index]);
+});
+let dragTrack = null;
+$("rows").addEventListener("dragstart", e => {
+  const tr = e.target.closest("tr"); if (!tr) return;
+  dragTrack = view[Number(tr.dataset.i)];
+  e.dataTransfer.setData("text/plain", dragTrack.title);
+  e.dataTransfer.effectAllowed = "copy";
+  const img = tr.querySelector("td.cover img");
+  if (img) e.dataTransfer.setDragImage(img, 15, 15);
+  document.body.classList.add("dragging");
+});
+document.addEventListener("dragend", () => {
+  dragTrack = null; document.body.classList.remove("dragging");
+  document.querySelectorAll(".player.drop").forEach(el => el.classList.remove("drop", "busy"));
+});
+
+async function loadOn(p, t) {
+  const r = await api("/api/load", {player: p.player, path: t.path});
+  if (r.ok) toast(`"${t.title}" → lettore ${p.player}`);
+  else if (r.playing) toast(`Il lettore ${p.player} sta suonando`, "Carica comunque", async () => {
+    await api("/api/load", {player: p.player, path: t.path, force: true}); toast(`"${t.title}" → lettore ${p.player}`); });
+  else toast(r.error || "errore");
+  setTimeout(pollPlayers, 300);
+}
+
 $("rows").addEventListener("dblclick", async e => {
   const tr = e.target.closest("tr"); if (!tr) return;
   const t = view[Number(tr.dataset.i)];
   const tg = players.filter(p => targets.has(p.player));
   if (!tg.length) return toast("Scegli prima un lettore in alto");
-  for (const p of tg) {
-    const r = await api("/api/load", {player: p.player, path: t.path});
-    if (r.ok) toast(`"${t.title}" → lettore ${p.player}`);
-    else if (r.playing) toast(`Il lettore ${p.player} sta suonando`, "Carica comunque", () =>
-      api("/api/load", {player: p.player, path: t.path, force: true}));
-    else toast(r.error || "errore");
-  }
+  for (const p of tg) await loadOn(p, t);
 });
 
 // ---- players ------------------------------------------------------------
 function renderPlayers() {
   const el = $("players");
   if (!players.length) { el.innerHTML = `<span class="noplayer">nessun lettore collegato</span>`; return; }
-  el.innerHTML = players.map(p => {
+  const pos = n => { const i = order.indexOf(n); return i < 0 ? 100 + n : i; };
+  const list = [...players].sort((a, b) => pos(a.player) - pos(b.player));
+  el.innerHTML = list.map(p => {
     const b = p.browser, mine = playerOnView(p);
     const where = b ? (mine ? `segue questa lista · ${b.index + 1}/${b.count}` :
                       (b.source ? `${b.pinned ? "lista PC" : "dal lettore"}: ${b.source}` : "")) : "";
     return `<div class="player${targets.has(p.player) ? " target" : ""}" data-p="${p.player}" style="--pc:${pcolor(p.player)}"
-              title="Clic: la lista scelta qui va su questo lettore">
+              title="Clic: la lista scelta qui va su questo lettore · trascina qui una traccia per caricarla">
+      <div class="move"><button data-move="-1" title="Sposta a sinistra">◀</button>
+        <button data-move="1" title="Sposta a destra">▶</button></div>
       <div class="num">${p.player}</div>
+      <img class="cover" src="${p.loaded ? coverUrl(p.loaded) : "data:,"}" alt="" ${p.loaded ? "" : 'style="visibility:hidden"'}>
       <div class="info"><span class="state ${p.state_name}">${p.state_name}${p.linked ? "" : " · scollegato"}</span>
         <span class="title">${esc(p.title || "—")}</span>
         <span class="state">${esc(where)}</span></div>
       <span class="send">${targets.has(p.player) ? "● lista" : "○"}</span></div>`;
   }).join("");
 }
+function movePlayer(n, d) {
+  const cur = [...document.querySelectorAll("#players .player")].map(el => Number(el.dataset.p));
+  const i = cur.indexOf(n), j = i + d;
+  if (i < 0 || j < 0 || j >= cur.length) return;
+  [cur[i], cur[j]] = [cur[j], cur[i]];
+  order = [...cur, ...order.filter(x => !cur.includes(x))];
+  localStorage.order = JSON.stringify(order);
+  renderPlayers();
+}
+$("players").addEventListener("dragover", e => {
+  const el = e.target.closest(".player"); if (!el || !dragTrack) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+  const p = players.find(p => p.player === Number(el.dataset.p));
+  el.classList.add("drop"); el.classList.toggle("busy", p && p.state === 1);
+});
+$("players").addEventListener("dragleave", e => {
+  const el = e.target.closest(".player");
+  if (el && !el.contains(e.relatedTarget)) el.classList.remove("drop", "busy");
+});
+$("players").addEventListener("drop", e => {
+  const el = e.target.closest(".player"); if (!el || !dragTrack) return;
+  e.preventDefault(); el.classList.remove("drop", "busy");
+  const p = players.find(p => p.player === Number(el.dataset.p));
+  if (p) loadOn(p, dragTrack);
+});
 $("players").addEventListener("click", e => {
+  const mv = e.target.closest("[data-move]");
+  if (mv) { movePlayer(Number(mv.closest(".player").dataset.p), Number(mv.dataset.move)); return; }
   const el = e.target.closest(".player"); if (!el) return;
   const n = Number(el.dataset.p);
   targets.has(n) ? targets.delete(n) : targets.add(n);
@@ -471,7 +630,10 @@ async function pollPlayers() {
   if (s !== lastPlayers) {
     lastPlayers = s; renderPlayers(); renderRows();
     const p = players.find(p => targets.has(p.player) && playerOnView(p));
-    if (p) document.querySelector(`tr[data-i="${p.browser.index}"]`)?.scrollIntoView({block: "nearest"});
+    if (p) {
+      document.querySelector(`tr[data-i="${p.browser.index}"]`)?.scrollIntoView({block: "nearest"});
+      if (!$("rows").matches(":hover")) preview(view[p.browser.index]);
+    }
   }
 }
 
