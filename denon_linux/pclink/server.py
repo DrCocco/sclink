@@ -15,7 +15,7 @@ from pathlib import Path
 from .nfs import (MOUNTD_PORT, NFS_PORT, PMAP_PORT, PROG_MOUNT, PROG_NFS, PROG_PMAP, PROG_UFCB, UFCB_PORT,
                   FileSystem, RpcServices, dispatch)
 from .rpc import parse_call, reply
-from .ufcb import TrackInfo, UfcbServer
+from .ufcb import TrackInfo, UfcbServer  # noqa: F401  (rebound by reload())
 
 log = logging.getLogger("pclink")
 
@@ -95,6 +95,29 @@ class PcLinkServer:
         self.bind = bind
         self.mixxx_db = mixxx_db
 
+    def reload(self) -> dict:
+        """Reload the browser/command-channel code and the Mixxx library without closing any socket,
+        so a player that is streaming a track keeps playing."""
+        import importlib
+
+        from . import browser as browser_mod
+        from . import ufcb as ufcb_mod
+
+        browser_mod = importlib.reload(browser_mod)
+        ufcb_mod = importlib.reload(ufcb_mod)
+        globals()["TrackInfo"] = ufcb_mod.TrackInfo
+        self.library = browser_mod.Library(self.fs.roots, self.mixxx_db)
+        old = self.ufcb
+        self.ufcb = ufcb_mod.UfcbServer(self.library)
+        self.ufcb.on_load = lambda t: self._export_root()
+        for key, s in old.players.items():
+            n = ufcb_mod.PlayerSession(s.ip, s.player_no, linked=s.linked, counter=s.counter + 1,
+                                       play_state=s.play_state, storage=s.storage, volume=s.volume, title=s.title)
+            n.browser = browser_mod.Browser(self.library)
+            self.ufcb.players[key] = n
+        log.info("reloaded: %d players kept, %d tracks", len(self.ufcb.players), len(self.library._by_path))
+        return {"ok": True, "players": len(self.ufcb.players)}
+
     def _export_root(self):
         if "/" not in self.rpc.extra_exports:
             self.rpc.extra_exports.append("/")
@@ -121,6 +144,8 @@ class PcLinkServer:
                     return json.dumps({"ok": False, "error": "no linked player that is not playing "
                                                              "(use --force to load anyway)"}).encode()
                 return json.dumps({"ok": True, "players": [s.player_no for s in hit], "title": t.title}).encode()
+            if req.get("cmd") == "reload":
+                return json.dumps(self.reload()).encode()
             if req.get("cmd") == "status":
                 return json.dumps({"ok": True, "players": [
                     {"player": s.player_no, "ip": s.ip, "linked": s.linked, "state": s.play_state, "title": s.title}

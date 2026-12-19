@@ -189,6 +189,9 @@ def main(argv=None) -> int:
     ld.add_argument("--player", type=int, help="player number (default: all linked players)")
     ld.add_argument("--force", action="store_true", help="load even if the player is playing")
     ld.set_defaults(func=cmd_pclink_load)
+    rl = plsub.add_parser("reload", help="reload library and browser code without stopping playback")
+    rl.set_defaults(func=lambda a: (print(__import__("denon_linux.pclink.server", fromlist=["x"]).send_control(
+        {"cmd": "reload"})), 0)[1])
     st = plsub.add_parser("status", help="show linked players")
     st.set_defaults(func=cmd_pclink_status)
 
