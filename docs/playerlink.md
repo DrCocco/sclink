@@ -108,3 +108,18 @@ Details that matter, and that the captures alone did not show:
 - Decode every payload field (decompile `DMServer::userCb_*`, `makeResponse`, `makeRpcStatus1`).
 - `.DDJMEMO/*.mac` sidecar format.
 - Decode the UFCB RPC procedures and arguments (decompile `_tkfUFCBd`, `DMServer::userCbMain`).
+
+## Shared hot list (observed 2026-12-20)
+
+Format in `denon_linux/pclink/hotlist.py` (from Engine `PlayerLink::HotList`). Every ~4-5 minutes the player
+syncs, unprompted:
+
+1. `HotList 00` (write access) -> STATUS5 granted.
+2. SETATTR size=0 on SHRHTHDR.dat. Engine's NFS server ignores SETATTR and answers NFSERR_STALE; truncating
+   for real wipes the list, so we do the same.
+3. Reads HDR words 0 and 1, writes word 0 = 1 (busy), reads slots @8 and SHRHTLST @4, writes word 0 = 0,
+   re-reads everything.
+4. `HotList 01` (release).
+
+Pressing Hotlist on the player (track loaded via PC-Link) sends nothing and never added a slot: the player's own
+hot list is not shared here. Window 7 is never requested either. Not investigated further (feature unused).
