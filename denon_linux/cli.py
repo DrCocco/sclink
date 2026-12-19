@@ -133,7 +133,8 @@ def cmd_pclink_serve(args) -> int:
 def cmd_pclink_load(args) -> int:
     from .pclink.server import send_control
 
-    r = send_control({"cmd": "load", "path": str(Path(args.file).expanduser().resolve()), "player": args.player})
+    r = send_control({"cmd": "load", "path": str(Path(args.file).expanduser().resolve()), "player": args.player,
+                      "force": args.force})
     if not r.get("ok"):
         print("error:", r.get("error"), file=sys.stderr)
         return 1
@@ -186,6 +187,7 @@ def main(argv=None) -> int:
     ld = plsub.add_parser("load", help="load a file on a linked player")
     ld.add_argument("file")
     ld.add_argument("--player", type=int, help="player number (default: all linked players)")
+    ld.add_argument("--force", action="store_true", help="load even if the player is playing")
     ld.set_defaults(func=cmd_pclink_load)
     st = plsub.add_parser("status", help="show linked players")
     st.set_defaults(func=cmd_pclink_status)

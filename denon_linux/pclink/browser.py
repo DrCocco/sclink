@@ -152,6 +152,7 @@ class Browser:
     trees: dict[int, list[TreeLevel]] = field(default_factory=dict)  # window -> stack of levels
     version: int = 0  # bumped whenever what the display shows changes
     origin: int | None = None  # tree window the current track list was opened from
+    _notice: str | None = None  # one-shot message for the display
 
     # -- data ------------------------------------------------------------
     def _base_tracks(self) -> list[TrackInfo]:
@@ -299,11 +300,18 @@ class Browser:
         self._changed()
 
     # -- display ---------------------------------------------------------
+    def notice(self, text: str):
+        self._notice = text
+        self._changed()
+
     def display(self, fieldno: int) -> TrackInfo | None:
         """What MusicInfo returns: a TrackInfo whose every field holds the text to show."""
         w = self.active
         sel = self.selected_track()
         bpm = sel.bpm if sel else 0
+        if self._notice is not None:
+            text, self._notice = self._notice, None
+            return TrackInfo(path="", title=text, artist=text, album=text, genre=text, bpm=bpm)
         if w in W_PANES:
             vals = self.pane_values(w)
             v = vals[min(self.pane_index.get(w, 0), len(vals) - 1)]

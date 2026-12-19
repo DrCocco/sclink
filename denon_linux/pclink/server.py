@@ -116,9 +116,10 @@ class PcLinkServer:
                     return json.dumps({"ok": False, "error": f"{path} is not a file under the shared roots"}).encode()
                 t = track_info(path, self.mixxx_db)
                 self._export_root()
-                hit = self.ufcb.load(req.get("player"), t)
+                hit = self.ufcb.load(req.get("player"), t, force=bool(req.get("force")))
                 if not hit:
-                    return json.dumps({"ok": False, "error": "no linked player"}).encode()
+                    return json.dumps({"ok": False, "error": "no linked player that is not playing "
+                                                             "(use --force to load anyway)"}).encode()
                 return json.dumps({"ok": True, "players": [s.player_no for s in hit], "title": t.title}).encode()
             if req.get("cmd") == "status":
                 return json.dumps({"ok": True, "players": [

@@ -23,6 +23,8 @@ CMD_LINK, CMD_STATUS, CMD_WINDOW, CMD_SCROLL, CMD_ENTER, CMD_CLEAR, CMD_MUSICINF
 CMD_NAMES = {1: "Link", 2: "Status", 3: "Window", 4: "Scroll", 5: "Enter", 6: "Clear", 7: "MusicInfo", 8: "HotList",
              9: "Title"}
 ST_STATUS, ST_MUSIC, ST_TEXT, ST_EMPTY, ST_HOTLIST = 1, 2, 3, 4, 5
+# Status play_state values observed on the SC2900 (Engine marks a track as played on 1)
+PLAY_STATE_PLAY, PLAY_STATE_PAUSE, PLAY_STATE_CUE = 1, 2, 3
 
 # MusicInfo field ids (DMServer::userCb_MusicInfo)
 FIELD_GENRE, FIELD_ARTIST, FIELD_ALBUM, FIELD_TITLE, FIELD_FILENAME, FIELD_DIRECTORY = range(6)
@@ -107,9 +109,11 @@ class UfcbServer:
         self.players: dict[tuple[str, int], PlayerSession] = {}
         self.library = library  # browser.Library, enables browsing from the player
 
-    def load(self, player_no: int | None, track: TrackInfo) -> list[PlayerSession]:
-        """Queue a track; it is delivered with the next Status reply and the player loads it."""
-        hit = [s for s in self.players.values() if s.linked and (player_no is None or s.player_no == player_no)]
+    def load(self, player_no: int | None, track: TrackInfo, force: bool = False) -> list[PlayerSession]:
+        """Queue a track; it is delivered with the next Status reply and the player loads it.
+        Players that are playing are skipped unless force is set."""
+        hit = [s for s in self.players.values() if s.linked and (player_no is None or s.player_no == player_no)
+               and (force or s.play_state != PLAY_STATE_PLAY)]
         for s in hit:
             s.pending = track
             s.current = track
@@ -193,6 +197,10 @@ class UfcbServer:
                 b.scroll(p[0] != 0)
             elif cmd == CMD_ENTER:
                 t = b.enter(p[0])
+                if t is not None and s.play_state == PLAY_STATE_PLAY:
+                    log.info("player %d is playing, not loading %s", s.player_no, t.path)
+                    b.notice("PLAYING - pause to load")
+                    t = None
                 if t is not None:
                     log.info("player %d selected %s", s.player_no, t.path)
                     s.pending = t

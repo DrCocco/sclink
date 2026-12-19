@@ -54,3 +54,14 @@ def test_nfs_policy(tmp_path):
     svc = RpcServices(fs, "/DENONDJ2")
     r = svc.mount(Call(1, 100005, 1, 1, putf16("/")), ("1.2.3.4", 1))
     assert struct.unpack_from(">I", r, 24)[0] == 0
+
+
+def test_no_load_while_playing():
+    srv = UfcbServer()
+    peer = ("169.254.97.112", 49153)
+    link = bytes.fromhex("100000aa" "a9fe6170" "a9fe2456" "01000000")
+    srv.handle(struct.pack(">HHI", 2, 1, len(link)) + link, peer)
+    playing = bytes.fromhex("18000019") + b"\x01" + bytes(19)
+    srv.handle(struct.pack(">HHI", 2, 2, len(playing)) + playing, peer)
+    assert not srv.load(2, TrackInfo("/m/a.mp3"))
+    assert srv.load(2, TrackInfo("/m/a.mp3"), force=True)
