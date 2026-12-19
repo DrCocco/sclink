@@ -10,6 +10,7 @@ state directory (writable, hot list only).
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import stat
@@ -46,24 +47,35 @@ class FileSystem:
         self.roots = [Path(os.path.realpath(r)) for r in roots]
         self.state_dir = Path(os.path.realpath(state_dir))
         self._by_id: dict[int, Path] = {}
-        self._by_path: dict[Path, int] = {}
-        self.generation = os.urandom(4)
-        self.handle(Path("/"))
+        # Handles are derived from the path, so they survive a server restart: the SC2900 keeps using the
+        # handle of "/" it got before and shows "can't open" instead of remounting if we answer NFSERR_STALE.
+        for p in [Path("/"), self.state_dir, *self.roots]:
+            for q in [p, *p.parents]:
+                self.handle(q)
+        for r in self.roots:  # directories the player may still hold handles for
+            for d, dirs, _ in os.walk(r):
+                dirs[:] = [x for x in dirs if not x.startswith(".") or x == ".DDJMEMO"]
+                for x in dirs:
+                    self.handle(Path(d) / x)
 
     # -- handles ---------------------------------------------------------
+    @staticmethod
+    def _digest(p: Path) -> bytes:
+        return hashlib.sha256(os.fsencode(str(p))).digest()
+
     def handle(self, p: Path) -> bytes:
-        i = self._by_path.get(p)
-        if i is None:
-            i = len(self._by_id) + 1
-            self._by_id[i] = p
-            self._by_path[p] = i
-        # "DENO" + per-run generation + id: handles from a previous server run come back as NFSERR_STALE
-        return struct.pack(">I4sQ", 0x44454E4F, self.generation, i).ljust(FH_SIZE, b"\x00")
+        h = self._digest(p)
+        i = struct.unpack_from(">Q", h, 0)[0]
+        self._by_id[i] = p
+        return b"DENO" + h[:FH_SIZE - 4]
 
     def path(self, fh: bytes) -> Path | None:
-        if len(fh) != FH_SIZE or fh[:4] != b"DENO" or fh[4:8] != self.generation:
+        if len(fh) != FH_SIZE or fh[:4] != b"DENO":
             return None
-        return self._by_id.get(struct.unpack_from(">Q", fh, 8)[0])
+        p = self._by_id.get(struct.unpack_from(">Q", fh, 4)[0])
+        if p is None or self._digest(p)[:FH_SIZE - 4] != fh[4:]:
+            return None
+        return p
 
     # -- policy ----------------------------------------------------------
     def _inside(self, p: Path, base: Path) -> bool:
@@ -112,7 +124,7 @@ class RpcServices:
         self.extra_exports: list[str] = []
 
     def _fileid(self, fh: bytes) -> int:
-        return struct.unpack_from(">Q", fh, 8)[0]
+        return struct.unpack_from(">Q", fh, 4)[0]
 
     # -- portmapper v2 ---------------------------------------------------
     def pmap(self, c: Call, peer) -> bytes | None:
