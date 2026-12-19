@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..egi.library import Library, TrackList
-from ..egi.memo import Memo
+from ..egi.memo import Memo, ticks_to_frames
 
 CUE_HOT, CUE_MAIN, CUE_LOOP = 1, 2, 4
 # Mixxx default hot cue palette
@@ -34,8 +34,9 @@ def mixxx_running() -> bool:
     return subprocess.run(["pgrep", "-x", "mixxx"], capture_output=True).returncode == 0
 
 
-def ms_to_samples(ms: int, samplerate: int) -> int:
-    return round(ms * samplerate / 1000) * 2
+def ticks_to_samples(ticks: int, samplerate: int) -> int:
+    """Engine memo ticks (1/900 s) -> Mixxx cue position (interleaved stereo samples = frames * 2)."""
+    return ticks_to_frames(ticks, samplerate) * 2
 
 
 @dataclass
@@ -139,23 +140,7 @@ class MixxxImporter:
             memo = Memo.for_audio(self.local_path(t.path))
             if memo is None:
                 continue
-            has = self.con.execute("SELECT COUNT(*) FROM cues WHERE track_id = ?", (tid,)).fetchone()[0]
-            if has and not overwrite_cues:
-                continue
-            if has:
-                self.con.execute("DELETE FROM cues WHERE track_id = ?", (tid,))
-            rows = []
-            if memo.cue_ms is not None:
-                pos = ms_to_samples(memo.cue_ms, sr)
-                rows.append((tid, CUE_MAIN, pos, 0, -1, "", 0xFF0000))
-                self.con.execute("UPDATE library SET cuepoint = ? WHERE id = ?", (pos, tid))
-            for i, ms in enumerate(memo.hotcues_ms):
-                if ms is not None:
-                    rows.append((tid, CUE_HOT, ms_to_samples(ms, sr), 0, i, "", HOTCUE_COLORS[i]))
-            a, b = memo.loop_ms
-            if a is not None and b is not None and b > a:
-                start = ms_to_samples(a, sr)
-                rows.append((tid, CUE_LOOP, start, ms_to_samples(b, sr) - start, LOOP_SLOT, "Engine loop", LOOP_COLOR))
+            rows = self._cue_rows(tid, sr, memo, overwrite_cues)
             self.con.executemany(
                 "INSERT INTO cues (track_id, type, position, length, hotcue, label, color) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 rows,
@@ -163,6 +148,47 @@ class MixxxImporter:
             n_hot = sum(1 for r in rows if r[1] != CUE_MAIN)
             report.cues += n_hot
             report.tracks_with_cues += 1 if n_hot else 0
+
+    def _cue_rows(self, tid: int, sr: int, memo: Memo, overwrite: bool) -> list[tuple]:
+        """Rows to insert, slot by slot. Mixxx's own markers (intro/outro/N60 etc.) are never touched.
+
+        A hot cue / loop slot is filled only if it is empty in Mixxx, or if overwrite is set.
+        The main cue is replaced if overwrite is set or Mixxx's one is still the automatic one
+        placed in the first second of the track.
+        """
+        used = {
+            h: rid
+            for rid, h in self.con.execute(
+                "SELECT id, hotcue FROM cues WHERE track_id = ? AND hotcue >= 0", (tid,)
+            )
+        }
+        rows = []
+
+        def take_slot(slot: int) -> bool:
+            if slot not in used:
+                return True
+            if overwrite:
+                self.con.execute("DELETE FROM cues WHERE id = ?", (used[slot],))
+                return True
+            return False
+
+        if memo.cue is not None:
+            pos = ticks_to_samples(memo.cue, sr)
+            main = self.con.execute(
+                "SELECT id, position FROM cues WHERE track_id = ? AND type = ?", (tid, CUE_MAIN)
+            ).fetchall()
+            if overwrite or all(p <= 2 * sr for _, p in main):
+                self.con.execute("DELETE FROM cues WHERE track_id = ? AND type = ?", (tid, CUE_MAIN))
+                rows.append((tid, CUE_MAIN, pos, 0, -1, "", 0xFF0000))
+                self.con.execute("UPDATE library SET cuepoint = ? WHERE id = ?", (pos, tid))
+        for i, tk in enumerate(memo.hotcues):
+            if tk is not None and take_slot(i):
+                rows.append((tid, CUE_HOT, ticks_to_samples(tk, sr), 0, i, "", HOTCUE_COLORS[i]))
+        a, b = memo.loop
+        if a is not None and b is not None and b > a and take_slot(LOOP_SLOT):
+            start = ticks_to_samples(a, sr)
+            rows.append((tid, CUE_LOOP, start, ticks_to_samples(b, sr) - start, LOOP_SLOT, "Engine loop", LOOP_COLOR))
+        return rows
 
     def run(self, playlists: bool, crates: bool, only: set[str] | None, overwrite_cues: bool) -> Report:
         report = Report()

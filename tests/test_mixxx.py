@@ -1,9 +1,9 @@
 import sqlite3
 
-from denon_linux.mixxx.importer import ms_to_samples
+from denon_linux.mixxx.importer import ticks_to_samples
 
 
-def test_ms_to_samples():
-    # Mixxx stores cue positions as interleaved stereo samples (frames * 2)
-    assert ms_to_samples(4380, 44100) == 386316
-    assert ms_to_samples(1000, 48000) == 96000
+def test_ticks_to_samples():
+    # Mixxx stores cue positions as interleaved stereo samples (frames * 2); Engine ticks are 1/900 s
+    assert ticks_to_samples(900, 44100) == 88200
+    assert ticks_to_samples(127503, 44100) == 127503 * 49 * 2

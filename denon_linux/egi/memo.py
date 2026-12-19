@@ -1,7 +1,8 @@
 """Engine 1.x per-track analysis sidecar: <track dir>/.DDJMEMO/<track stem><memo ext> (see MEMO_EXT)
 
 See docs/ddjmemo-format.md. Little-endian: "MEMO", u32 size, then chunks (tag[4], u32 len, data).
-Positions are milliseconds (beat-snapped by Engine); the matching *B chunks hold BPM x 10.
+Positions are in ticks of 1/900 s (= 49 samples at 44.1 kHz), NOT milliseconds; Engine snaps cues to
+its beat grid. The matching *B chunks hold BPM x 10. Use ticks_to_ms / ticks_to_frames to convert.
 """
 from __future__ import annotations
 
@@ -10,6 +11,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 UNSET = -1
+TICKS_PER_SECOND = 900
+
+
+def ticks_to_ms(ticks: int) -> float:
+    return ticks * 1000 / TICKS_PER_SECOND
+
+
+def ticks_to_frames(ticks: int, samplerate: int) -> int:
+    return round(ticks * samplerate / TICKS_PER_SECOND)
+
+
+def ms_to_ticks(ms: float) -> int:
+    return round(ms * TICKS_PER_SECOND / 1000)
 
 # Engine's DDJAudioFileExtension::GetType -> MemoFileExtension::GetExtension (same type ids).
 # Yes, wav -> .maa and aac -> .mwv: that is what the binary does.
@@ -26,11 +40,11 @@ MEMO_EXT = {
 
 @dataclass
 class Memo:
-    cue_ms: int | None = None
-    hotcues_ms: list[int | None] = field(default_factory=lambda: [None] * 8)
-    loop_ms: tuple[int | None, int | None] = (None, None)
+    cue: int | None = None
+    hotcues: list[int | None] = field(default_factory=lambda: [None] * 8)
+    loop: tuple[int | None, int | None] = (None, None)
     bpm: float | None = None
-    beats_ms: list[int] = field(default_factory=list)
+    beats: list[int] = field(default_factory=list)
     beats_bpm10: list[int] = field(default_factory=list)
     waveform: bytes = b""
     waveform_color: bytes = b""
@@ -65,15 +79,15 @@ class Memo:
             return None if x == UNSET else x
 
         m = cls(chunks=chunks)
-        m.cue_ms = pos("CUEP")
-        m.hotcues_ms = [pos(f"H{i}PT") for i in range(1, 9)]
-        m.loop_ms = (pos("LPP1"), pos("LPP2"))
+        m.cue = pos("CUEP")
+        m.hotcues = [pos(f"H{i}PT") for i in range(1, 9)]
+        m.loop = (pos("LPP1"), pos("LPP2"))
         beat = chunks.get("BEAT")
         if beat and len(beat) >= 8:
             m.bpm = round(struct.unpack_from("<f", beat, 0)[0], 3)
             (n,) = struct.unpack_from("<I", beat, 4)
             if len(beat) >= 8 + 8 * n:
-                m.beats_ms = list(struct.unpack_from(f"<{n}I", beat, 8))
+                m.beats = list(struct.unpack_from(f"<{n}I", beat, 8))
                 m.beats_bpm10 = list(struct.unpack_from(f"<{n}I", beat, 8 + 4 * n))
         m.waveform = chunks.get("WAVE", b"")
         m.waveform_color = chunks.get("WVCL", b"")
