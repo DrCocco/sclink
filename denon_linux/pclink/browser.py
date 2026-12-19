@@ -152,6 +152,7 @@ class Browser:
     trees: dict[int, list[TreeLevel]] = field(default_factory=dict)  # window -> stack of levels
     version: int = 0  # bumped whenever what the display shows changes
     origin: int | None = None  # tree window the current track list was opened from
+    pinned: bool = False  # the track list was chosen on the computer (web UI)
     _notice: str | None = None  # one-shot message for the display
 
     # -- data ------------------------------------------------------------
@@ -207,6 +208,35 @@ class Browser:
         self.track_index = max(0, min(self.track_index, len(ts) - 1))
         return ts[self.track_index]
 
+    # -- computer (web UI) commands ---------------------------------------
+    def set_view(self, name: str, tracks: list[TrackInfo], index: int | None = None):
+        """Show a list chosen on the computer; the knob scrolls it and the knob push loads."""
+        keep = self.selected_track() if index is None and self.active == W_TRACKS else None
+        self.source = Source(name, tracks)
+        self.filters.clear()
+        self.pane_index.clear()
+        self.active = W_TRACKS
+        self.origin = None
+        self.pinned = True
+        if index is not None:
+            self.track_index = index
+        elif keep is not None and keep in tracks:
+            self.track_index = tracks.index(keep)  # the selection stays on the same track if it is still listed
+        else:
+            self.track_index = 0
+        self._changed()
+
+    def set_index(self, index: int):
+        self.active = W_TRACKS
+        self.track_index = max(0, index)
+        self._changed()
+
+    def state(self) -> dict:
+        sel = self.selected_track()
+        return {"window": self.active, "source": self.source.name if self.source else None,
+                "pinned": self.pinned, "count": len(self.tracks()), "index": self.track_index,
+                "selected": sel.path if sel else None}
+
     # -- player commands -------------------------------------------------
     def _changed(self):
         self.version += 1
@@ -214,6 +244,8 @@ class Browser:
     def window(self, w: int):
         if w == W_SEARCH:
             return  # no way to type on the player
+        if w in W_PANES and self.pinned:
+            return  # BACK on a list chosen on the computer: nothing to go back to
         if w in W_PANES and self.origin is not None:
             # BACK: the firmware moves one column left (track list -> pane 3 -> ... -> pane 0). We use it to go
             # back from a playlist/crate/folder's tracks to the list, then up one folder level.
@@ -226,6 +258,7 @@ class Browser:
             return
         self.active = w
         if w in (W_PLAYLISTS, W_CRATES, W_HOTLIST, W_FOLDERS):
+            self.pinned = False
             self.origin = w
             self._select_tree_item(w)
         elif w == W_TRACKS and self.origin is not None and self.source is None:

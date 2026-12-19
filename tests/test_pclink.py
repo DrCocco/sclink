@@ -100,3 +100,46 @@ def test_hotlist_write_access(tmp_path):
     assert hot(1, 0) == 0  # player 2 holds it
     hot(2, 1)
     assert hot(1, 0) == 1
+
+
+def test_webui_view_and_load(tmp_path):
+    import json as _json
+
+    from denon_linux.pclink import webui
+    from denon_linux.pclink.browser import Browser
+
+    class Lib:
+        roots = [tmp_path]
+        db = tmp_path / "none.sqlite"
+        _by_id = {}
+
+        def __init__(self, paths):
+            self._by_path = {p: TrackInfo(path=p, title=Path(p).stem) for p in paths}
+
+        def track_for_path(self, p):
+            return self._by_path[str(p)]
+
+        def all_tracks(self):
+            return list(self._by_path.values())
+
+    a, b = str(tmp_path / "a.mp3"), str(tmp_path / "b.mp3")
+    lib = Lib([a, b])
+    srv = type("S", (), {})()
+    srv.library = lib
+    srv.ufcb = UfcbServer(lib, hotlist_dir=tmp_path)
+    body = struct.pack(">HHI", 2, 2, 24) + bytes([20, 0, 0, 0, 2, 1, 0, 0]) + b"\0" * 16
+    srv.ufcb.handle(body, ("169.254.0.2", 1))  # player 2 says hello (paused)
+    s = srv.ufcb.players[("169.254.0.2", 2)]
+    s.browser = Browser(lib)
+    st, _, out = webui.handle(srv, "POST", "/api/view", {},
+                              _json.dumps({"players": [2], "name": "Techno", "paths": [b, a, "/x.mp3"]}).encode())
+    assert st == 200 and _json.loads(out)["players"] == [2]
+    assert [t.path for t in s.browser.tracks()] == [b, a]
+    s.browser.scroll(True)
+    assert s.browser.enter(0).path == a
+    s.browser.window(3)  # BACK does nothing on a list chosen on the PC
+    assert s.browser.active == 8 and s.browser.state()["source"] == "Techno"
+    webui.handle(srv, "POST", "/api/cursor", {}, b'{"player": 2, "index": 0}')
+    assert s.browser.selected_track().path == b
+    st, _, out = webui.handle(srv, "GET", "/api/players", {}, b"")
+    assert _json.loads(out)[0]["browser"]["index"] == 0

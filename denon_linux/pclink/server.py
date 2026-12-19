@@ -20,6 +20,7 @@ from .ufcb import TrackInfo, UfcbServer  # noqa: F401  (rebound by reload())
 log = logging.getLogger("pclink")
 
 EXPORT_PATH = "/DENONDJ2"
+UI_PORT = 8477
 
 
 def control_socket_path() -> Path:
@@ -79,7 +80,8 @@ def _udp_socket(port: int, bind: str) -> socket.socket:
 
 
 class PcLinkServer:
-    def __init__(self, roots: list[Path], state_dir: Path, bind: str = "0.0.0.0", mixxx_db: Path | None = None):
+    def __init__(self, roots: list[Path], state_dir: Path, bind: str = "0.0.0.0", mixxx_db: Path | None = None,
+                 ui_port: int = UI_PORT, ui_bind: str = "127.0.0.1"):
         state_dir.mkdir(parents=True, exist_ok=True)
         for name, init in (("SHRHTHDR.dat", b"\x00" * 8), ("SHRHTLST.dat", b"")):
             f = state_dir / name
@@ -94,6 +96,7 @@ class PcLinkServer:
         self.ufcb.on_load = lambda t: self._export_root()
         self.bind = bind
         self.mixxx_db = mixxx_db
+        self.ui_port, self.ui_bind = ui_port, ui_bind
 
     def reload(self) -> dict:
         """Reload the browser/command-channel code and the Mixxx library without closing any socket,
@@ -101,9 +104,13 @@ class PcLinkServer:
         import importlib
 
         from . import browser as browser_mod
+        from . import hotlist as hotlist_mod
         from . import nfs as nfs_mod
         from . import ufcb as ufcb_mod
+        from . import webui as webui_mod
 
+        importlib.reload(hotlist_mod)
+        importlib.reload(webui_mod)
         nfs_mod = importlib.reload(nfs_mod)
         browser_mod = importlib.reload(browser_mod)
         ufcb_mod = importlib.reload(ufcb_mod)
@@ -124,7 +131,13 @@ class PcLinkServer:
         for key, s in old.players.items():
             n = ufcb_mod.PlayerSession(s.ip, s.player_no, linked=s.linked, counter=s.counter + 1,
                                        play_state=s.play_state, storage=s.storage, volume=s.volume, title=s.title)
+            n.current = s.current
             n.browser = browser_mod.Browser(self.library)
+            ob = s.browser
+            if ob is not None and getattr(ob, "pinned", False) and ob.source is not None:
+                # keep the list chosen on the computer and the selection in it
+                tracks = [self.library.track_for_path(Path(t.path)) for t in ob.source.tracks]
+                n.browser.set_view(ob.source.name, tracks, index=ob.track_index)
             self.ufcb.players[key] = n
         log.info("reloaded: %d players kept, %d tracks", len(self.ufcb.players), len(self.library._by_path))
         return {"ok": True, "players": len(self.ufcb.players)}
@@ -165,6 +178,39 @@ class PcLinkServer:
         except (ValueError, KeyError) as e:
             return json.dumps({"ok": False, "error": str(e)}).encode()
 
+    async def _http(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        """Minimal HTTP/1.1 for the web UI; requests are handled by the (reloadable) webui module."""
+        from urllib.parse import parse_qs, urlsplit
+
+        from . import webui
+
+        try:
+            while True:
+                head = await reader.readuntil(b"\r\n\r\n")
+                lines = head.decode("latin1").split("\r\n")
+                method, target, _ = lines[0].split(" ", 2)
+                headers = {k.strip().lower(): v.strip() for k, v in (l.split(":", 1) for l in lines[1:] if ":" in l)}
+                n = int(headers.get("content-length", 0))
+                if n > 64 * 1024 * 1024:
+                    break
+                body = await reader.readexactly(n) if n else b""
+                u = urlsplit(target)
+                try:
+                    status, ctype, out = webui.handle(self, method, u.path, parse_qs(u.query), body)
+                except Exception:
+                    log.exception("web UI: %s %s", method, target)
+                    status, ctype, out = 500, "text/plain", b"internal error"
+                reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 409: "Conflict"}.get(status, "Error")
+                writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(out)}\r\n"
+                             f"Cache-Control: no-store\r\n\r\n".encode() + out)
+                await writer.drain()
+                if headers.get("connection", "").lower() == "close":
+                    break
+        except (asyncio.IncompleteReadError, ConnectionError, ValueError):
+            pass
+        finally:
+            writer.close()
+
     async def run(self):
         loop = asyncio.get_running_loop()
         endpoints = [
@@ -181,6 +227,10 @@ class PcLinkServer:
         cs.bind(str(ctl))
         os.chmod(ctl, 0o600)
         await loop.create_datagram_endpoint(lambda: _Udp("control", self._control), sock=cs)
+        if self.ui_port:
+            await asyncio.start_server(self._http, self.ui_bind, self.ui_port)
+            log.info("web UI: http://%s:%d/", "localhost" if self.ui_bind == "127.0.0.1" else self.ui_bind,
+                     self.ui_port)
         log.info("PC-Link server up: portmap %d, mountd %d, nfs %d, ufcb %d; roots: %s",
                  PMAP_PORT, MOUNTD_PORT, NFS_PORT, UFCB_PORT, ", ".join(map(str, self.fs.roots)))
         log.info("waiting for players (they broadcast every second on the link-local network)")

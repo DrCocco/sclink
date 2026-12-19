@@ -122,6 +122,7 @@ def cmd_pclink_serve(args) -> int:
         Path(args.state_dir).expanduser() if args.state_dir else default_state_dir(),
         bind=args.bind,
         mixxx_db=Path(args.mixxx_db) if args.mixxx_db else None,
+        ui_port=args.ui_port,
     )
     try:
         asyncio.run(srv.run())
@@ -182,6 +183,7 @@ def main(argv=None) -> int:
     sv.add_argument("--state-dir", help="writable folder for the shared hot list")
     sv.add_argument("--bind", default="0.0.0.0")
     sv.add_argument("--mixxx-db", help="Mixxx database for track metadata")
+    sv.add_argument("--ui-port", type=int, default=8477, help="web UI port on localhost (0 = off)")
     sv.add_argument("-v", "--verbose", action="store_true")
     sv.set_defaults(func=cmd_pclink_serve)
     ld = plsub.add_parser("load", help="load a file on a linked player")

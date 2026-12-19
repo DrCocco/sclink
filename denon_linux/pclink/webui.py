@@ -1,0 +1,490 @@
+"""Web UI of the PC-Link server: choose and filter the track list on the computer, scroll it with the knob.
+
+Served on 127.0.0.1 by PcLinkServer; this module is reloaded by `denon-linux pclink reload`.
+API (JSON):
+  GET  /api/library          tracks (Mixxx, under the shared roots), playlists, crates, roots
+  GET  /api/players          linked players: state, loaded title, list shown, cursor
+  POST /api/view             {players: [n] | null, name, paths: [...]}  show this list on the player(s)
+  POST /api/cursor           {player, index}                            move the player's selection
+  POST /api/load             {player, path, force}                      load a track
+  POST /api/reload-library   re-read the Mixxx database
+"""
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from pathlib import Path
+
+log = logging.getLogger("pclink.webui")
+
+STATE_NAMES = {1: "play", 2: "pausa", 3: "cue"}
+
+
+def _json(obj, status: int = 200):
+    return status, "application/json; charset=utf-8", json.dumps(obj, ensure_ascii=False).encode()
+
+
+def _err(msg: str, status: int = 400):
+    return _json({"ok": False, "error": msg}, status)
+
+
+def library_json(srv) -> dict:
+    lib = srv.library
+    ids = lib._by_id
+    tracks, playlists, crates = [], [], []
+    if lib.db.exists():
+        con = sqlite3.connect(f"file:{lib.db}?mode=ro", uri=True)
+        try:
+            for tid, key, year, dur, rating, played in con.execute(
+                "SELECT id, key, year, duration, rating, timesplayed FROM library WHERE mixxx_deleted = 0"
+            ):
+                t = ids.get(tid)
+                if t is None:
+                    continue
+                tracks.append({"id": tid, "path": t.path, "title": t.title, "artist": t.artist, "album": t.album,
+                               "genre": t.genre, "bpm": t.bpm, "key": key or "", "year": year or "",
+                               "duration": round(dur or 0), "rating": rating or 0, "played": played or 0})
+            for pid, name in con.execute("SELECT id, name FROM Playlists WHERE hidden = 0 ORDER BY name COLLATE NOCASE"):
+                tl = [r[0] for r in con.execute(
+                    "SELECT track_id FROM PlaylistTracks WHERE playlist_id = ? ORDER BY position", (pid,)) if r[0] in ids]
+                playlists.append({"id": pid, "name": name, "tracks": tl})
+            for cid, name in con.execute("SELECT id, name FROM crates WHERE show = 1 ORDER BY name COLLATE NOCASE"):
+                tl = [r[0] for r in con.execute("SELECT track_id FROM crate_tracks WHERE crate_id = ?", (cid,))
+                      if r[0] in ids]
+                crates.append({"id": cid, "name": name, "tracks": tl})
+        finally:
+            con.close()
+    return {"tracks": tracks, "playlists": playlists, "crates": crates, "roots": [str(r) for r in lib.roots]}
+
+
+def players_json(srv) -> list[dict]:
+    out = []
+    for s in sorted(srv.ufcb.players.values(), key=lambda s: s.player_no):
+        out.append({"player": s.player_no, "ip": s.ip, "linked": s.linked, "state": s.play_state,
+                    "state_name": STATE_NAMES.get(s.play_state, "stop"), "title": s.title,
+                    "loaded": s.current.path if s.current else None,
+                    "browser": s.browser.state() if s.browser is not None else None})
+    return out
+
+
+def _sessions(srv, players):
+    return [s for s in srv.ufcb.players.values() if players is None or s.player_no in players]
+
+
+def handle(srv, method: str, path: str, query: dict, body: bytes):
+    if method == "GET" and path in ("/", "/index.html"):
+        return 200, "text/html; charset=utf-8", PAGE.encode()
+    if method == "GET" and path == "/api/library":
+        return _json(library_json(srv))
+    if method == "GET" and path == "/api/players":
+        return _json(players_json(srv))
+    if method != "POST":
+        return _err("not found", 404)
+    try:
+        req = json.loads(body or b"{}")
+    except ValueError:
+        return _err("bad JSON")
+    if path == "/api/view":
+        lib = srv.library
+        tracks = [lib.track_for_path(Path(p)) for p in req.get("paths", []) if p in lib._by_path]
+        hit = _sessions(srv, req.get("players"))
+        for s in hit:
+            if s.browser is not None:
+                s.browser.set_view(req.get("name") or "PC", tracks)
+        log.info("view %r (%d tracks) -> players %s", req.get("name"), len(tracks), [s.player_no for s in hit])
+        return _json({"ok": True, "players": [s.player_no for s in hit]})
+    if path == "/api/cursor":
+        for s in _sessions(srv, [req.get("player")]):
+            if s.browser is not None:
+                s.browser.set_index(int(req.get("index", 0)))
+        return _json({"ok": True})
+    if path == "/api/load":
+        p = Path(req.get("path", ""))
+        if str(p) not in srv.library._by_path or not srv.fs.visible(p) or not p.is_file():
+            return _err("track not in the shared library")
+        t = srv.library.track_for_path(p)
+        srv._export_root()
+        hit = srv.ufcb.load(req.get("player"), t, force=bool(req.get("force")))
+        if not hit:
+            return _json({"ok": False, "playing": True, "error": "il lettore sta suonando"}, 409)
+        return _json({"ok": True, "players": [s.player_no for s in hit], "title": t.title})
+    if path == "/api/reload-library":
+        srv.library.reload()
+        return _json({"ok": True, "tracks": len(srv.library._by_id)})
+    return _err("not found", 404)
+
+
+PAGE = r"""<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>denon-linux · PC-Link</title>
+<style>
+:root {
+  --bg: #121417; --panel: #1a1d21; --panel2: #22262b; --line: #2e3339; --text: #e6e8eb; --dim: #8b929a;
+  --accent: #e0a526; --p1: #4fa3ff; --p2: #ff6b8a; --p3: #6ad48a; --p4: #c58cff; --warn: #ff8a3d;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: grid;
+       grid-template-rows: auto auto 1fr; grid-template-columns: 260px 1fr; }
+header { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 10px 16px;
+         background: var(--panel); border-bottom: 1px solid var(--line); }
+header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .02em; }
+header h1 span { color: var(--dim); font-weight: 400; }
+#players { display: flex; gap: 10px; margin-left: auto; }
+.player { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+          background: var(--panel2); border: 1px solid var(--line); min-width: 240px; user-select: none; }
+.player.target { border-color: var(--pc); box-shadow: 0 0 0 1px var(--pc) inset; }
+.player .num { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 700;
+               background: var(--pc); color: #111; flex: none; }
+.player .info { display: flex; flex-direction: column; min-width: 0; }
+.player .state { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); }
+.player .state.play { color: var(--p3); }
+.player .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.player .send { font-size: 11px; color: var(--dim); margin-left: auto; }
+.player.target .send { color: var(--pc); }
+.noplayer { color: var(--dim); }
+#filters { grid-column: 2; display: flex; gap: 8px; align-items: center; padding: 8px 12px; flex-wrap: wrap;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+#filters input, #filters select { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+           border-radius: 6px; padding: 6px 8px; font: inherit; }
+#filters input[type=search] { width: 260px; }
+#filters input.bpm { width: 70px; }
+#filters label { color: var(--dim); font-size: 12px; display: flex; gap: 6px; align-items: center; }
+button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+         padding: 6px 10px; font: inherit; cursor: pointer; }
+button:hover { border-color: var(--dim); }
+#count { color: var(--dim); margin-left: auto; font-size: 12px; }
+aside { grid-row: 2 / 4; background: var(--panel); border-right: 1px solid var(--line); overflow: auto; padding: 8px 0; }
+aside h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 14px 14px 4px; }
+.src { padding: 5px 14px; cursor: pointer; display: flex; gap: 6px; white-space: nowrap; overflow: hidden;
+       text-overflow: ellipsis; border-left: 3px solid transparent; }
+.src:hover { background: var(--panel2); }
+.src.sel { background: var(--panel2); border-left-color: var(--accent); }
+.src .n { color: var(--dim); margin-left: auto; font-size: 12px; }
+.src .tw { width: 12px; color: var(--dim); flex: none; }
+main { grid-column: 2; overflow: auto; }
+table { width: 100%; border-collapse: collapse; }
+thead th { position: sticky; top: 0; background: var(--panel); text-align: left; font-weight: 500; color: var(--dim);
+           font-size: 12px; padding: 7px 8px; border-bottom: 1px solid var(--line); cursor: pointer; white-space: nowrap; }
+thead th.sorted { color: var(--text); }
+tbody td { padding: 5px 8px; border-bottom: 1px solid #1c1f23; white-space: nowrap; overflow: hidden;
+           text-overflow: ellipsis; max-width: 230px; }
+tbody tr { cursor: default; }
+tbody tr:hover { background: #1b1f24; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.marks { width: 54px; padding-right: 0; }
+.mark { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; font-size: 11px;
+        font-weight: 700; color: #111; margin-right: 2px; }
+tr.cursor td { background: color-mix(in srgb, var(--pc) 14%, transparent); }
+tr.cursor td:first-child { box-shadow: inset 3px 0 0 var(--pc); }
+tr.loaded td.title { font-weight: 600; }
+#toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--panel2);
+         border: 1px solid var(--line); padding: 10px 14px; border-radius: 8px; display: none; gap: 10px; align-items: center; }
+#toast.show { display: flex; }
+.hint { color: var(--dim); font-size: 12px; padding: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>denon-linux <span>PC-Link</span></h1>
+  <div id="players"><span class="noplayer">nessun lettore collegato</span></div>
+</header>
+<aside id="sources"></aside>
+<div id="filters">
+  <input type="search" id="q" placeholder="Cerca titolo, artista, album…" autocomplete="off">
+  <select id="genre"><option value="">Tutti i generi</option></select>
+  <label>BPM <input class="bpm" id="bpmMin" type="number" min="0" placeholder="da"> –
+    <input class="bpm" id="bpmMax" type="number" min="0" placeholder="a"></label>
+  <select id="key"><option value="">Tutte le key</option></select>
+  <button id="reset">Azzera</button>
+  <button id="reloadLib" title="Rilegge il database di Mixxx">↻ Mixxx</button>
+  <span id="count"></span>
+</div>
+<main><table>
+  <thead><tr id="head"></tr></thead>
+  <tbody id="rows"></tbody>
+</table><div id="hint" class="hint"></div></main>
+<div id="toast"><span id="toastMsg"></span><button id="toastBtn" style="display:none"></button></div>
+<script>
+const COLORS = ["--p1", "--p2", "--p3", "--p4"];
+const pcolor = n => `var(${COLORS[(n - 1) % 4]})`;
+const COLS = [
+  {k: "marks", t: "", cls: "marks", nosort: true},
+  {k: "title", t: "Titolo", cls: "title"}, {k: "artist", t: "Artista"}, {k: "album", t: "Album"},
+  {k: "genre", t: "Genere"}, {k: "bpm", t: "BPM", cls: "num"}, {k: "key", t: "Key"},
+  {k: "duration", t: "Durata", cls: "num"}, {k: "played", t: "Suonata", cls: "num"},
+];
+let LIB = null, byId = new Map(), view = [], players = [], targets = new Set(JSON.parse(localStorage.targets || "[]"));
+let src = {kind: "all", id: null, name: "Tutte le tracce"};
+let sort = JSON.parse(localStorage.sort || '{"k": null, "dir": 1}');
+let openDirs = new Set(JSON.parse(localStorage.openDirs || "[]"));
+const $ = id => document.getElementById(id);
+const fmtDur = s => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"},
+                                                       body: JSON.stringify(body)});
+  return r.json();
+}
+
+function toast(msg, btn, fn) {
+  $("toastMsg").textContent = msg;
+  const b = $("toastBtn");
+  b.style.display = btn ? "" : "none"; b.textContent = btn || ""; b.onclick = () => { hideToast(); fn(); };
+  $("toast").classList.add("show");
+  clearTimeout(toast.t); toast.t = setTimeout(hideToast, btn ? 6000 : 2500);
+}
+function hideToast() { $("toast").classList.remove("show"); }
+
+// ---- sources ------------------------------------------------------------
+function folderTree() {
+  const root = {name: "", path: "", dirs: new Map(), count: 0};
+  for (const t of LIB.tracks) {
+    const r = LIB.roots.find(r => t.path.startsWith(r + "/"));
+    if (!r) continue;
+    const parts = t.path.slice(r.length + 1).split("/"); parts.pop();
+    let node = root; node.count++;
+    let p = r;
+    const rootName = r.split("/").pop();
+    if (!node.dirs.has(r)) node.dirs.set(r, {name: rootName, path: r, dirs: new Map(), count: 0});
+    node = node.dirs.get(r); node.count++;
+    for (const part of parts) {
+      p += "/" + part;
+      if (!node.dirs.has(p)) node.dirs.set(p, {name: part, path: p, dirs: new Map(), count: 0});
+      node = node.dirs.get(p); node.count++;
+    }
+  }
+  return root;
+}
+
+function renderSources() {
+  const el = $("sources");
+  const item = (kind, id, name, n, extra = "") =>
+    `<div class="src${src.kind === kind && src.id === id ? " sel" : ""}" data-kind="${kind}" data-id="${esc(id)}"
+          data-name="${esc(name)}">${extra}<span>${esc(name)}</span><span class="n">${n}</span></div>`;
+  let h = `<h2>Libreria</h2>` + item("all", null, "Tutte le tracce", LIB.tracks.length);
+  h += `<h2>Playlist</h2>` + (LIB.playlists.map(p => item("playlist", p.id, p.name, p.tracks.length)).join("") ||
+       `<div class="hint">nessuna</div>`);
+  h += `<h2>Crate</h2>` + (LIB.crates.map(c => item("crate", c.id, c.name, c.tracks.length)).join("") ||
+       `<div class="hint">nessuna</div>`);
+  h += `<h2>Cartelle</h2>`;
+  const walk = (node, depth) => {
+    for (const d of [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+      const open = openDirs.has(d.path), has = d.dirs.size > 0;
+      const tw = `<span class="tw" data-toggle="${esc(d.path)}" style="margin-left:${depth * 12}px">${has ? (open ? "▾" : "▸") : ""}</span>`;
+      h += item("folder", d.path, d.name, d.count, tw);
+      if (open) walk(d, depth + 1);
+    }
+  };
+  walk(folderTree(), 0);
+  el.innerHTML = h;
+}
+
+$("sources").addEventListener("click", e => {
+  const tg = e.target.closest("[data-toggle]");
+  if (tg && tg.textContent) {
+    const p = tg.dataset.toggle;
+    openDirs.has(p) ? openDirs.delete(p) : openDirs.add(p);
+    localStorage.openDirs = JSON.stringify([...openDirs]);
+    renderSources(); return;
+  }
+  const s = e.target.closest(".src");
+  if (!s) return;
+  src = {kind: s.dataset.kind, id: s.dataset.kind === "all" ? null :
+         (s.dataset.kind === "folder" ? s.dataset.id : Number(s.dataset.id)), name: s.dataset.name};
+  renderSources(); refresh(true);
+});
+
+function sourceTracks() {
+  if (src.kind === "playlist") return (LIB.playlists.find(p => p.id === src.id)?.tracks || []).map(i => byId.get(i));
+  if (src.kind === "crate") return (LIB.crates.find(c => c.id === src.id)?.tracks || []).map(i => byId.get(i));
+  if (src.kind === "folder") return LIB.tracks.filter(t => t.path.startsWith(src.id + "/"));
+  return LIB.tracks;
+}
+
+// ---- filters ------------------------------------------------------------
+function fillSelect(sel, values, label) {
+  const cur = sel.value;
+  sel.innerHTML = `<option value="">${label}</option>` +
+    values.map(([v, n]) => `<option value="${esc(v)}">${esc(v)} (${n})</option>`).join("");
+  sel.value = values.some(([v]) => v === cur) ? cur : "";
+}
+function counts(list, k) {
+  const m = new Map();
+  for (const t of list) if (t[k]) m.set(t[k], (m.get(t[k]) || 0) + 1);
+  return [...m].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+}
+
+function applyFilters(list) {
+  const q = $("q").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const g = $("genre").value, k = $("key").value;
+  const lo = Number($("bpmMin").value) || 0, hi = Number($("bpmMax").value) || 0;
+  return list.filter(t => t && (!g || t.genre === g) && (!k || t.key === k) && (!lo || t.bpm >= lo) && (!hi || t.bpm <= hi)
+    && q.every(w => (t.title + " " + t.artist + " " + t.album).toLowerCase().includes(w)));
+}
+
+function sorted(list) {
+  if (!sort.k) return list;
+  const k = sort.k, d = sort.dir;
+  return [...list].sort((a, b) => {
+    const x = a[k], y = b[k];
+    return (typeof x === "number" ? x - y : String(x).localeCompare(String(y), "it", {sensitivity: "base"})) * d;
+  });
+}
+
+let pushTimer = null, lastPushed = "";
+function refresh(push) {
+  const base = sourceTracks().filter(Boolean);
+  fillSelect($("genre"), counts(base, "genre"), "Tutti i generi");
+  fillSelect($("key"), counts(base, "key"), "Tutte le key");
+  view = sorted(applyFilters(base));
+  $("count").textContent = `${view.length} tracce`;
+  renderHead(); renderRows();
+  if (push) schedulePush();
+}
+
+function viewName() {
+  const f = [];
+  if ($("genre").value) f.push($("genre").value);
+  if ($("bpmMin").value || $("bpmMax").value) f.push(`${$("bpmMin").value || ""}-${$("bpmMax").value || ""} BPM`);
+  if ($("key").value) f.push($("key").value);
+  if ($("q").value.trim()) f.push(`"${$("q").value.trim()}"`);
+  return src.name + (f.length ? " · " + f.join(" · ") : "");
+}
+
+function schedulePush() {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(pushView, 250);
+}
+async function pushView() {
+  const tg = players.filter(p => targets.has(p.player)).map(p => p.player);
+  if (!tg.length) return;
+  const paths = view.map(t => t.path), key = tg.join(",") + "|" + viewName() + "|" + paths.join("\n");
+  if (key === lastPushed) return;
+  lastPushed = key;
+  await api("/api/view", {players: tg, name: viewName(), paths});
+  pollPlayers();
+}
+
+for (const id of ["q", "genre", "key", "bpmMin", "bpmMax"])
+  $(id).addEventListener("input", () => refresh(true));
+$("reset").onclick = () => { for (const id of ["q", "genre", "key", "bpmMin", "bpmMax"]) $(id).value = ""; refresh(true); };
+$("reloadLib").onclick = async () => { await api("/api/reload-library", {}); await loadLibrary(); toast("Libreria di Mixxx riletta"); };
+
+// ---- table --------------------------------------------------------------
+function renderHead() {
+  $("head").innerHTML = COLS.map(c => `<th class="${c.cls || ""}${sort.k === c.k ? " sorted" : ""}" data-k="${c.k}">${c.t}${
+    sort.k === c.k ? (sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("");
+}
+$("head").addEventListener("click", e => {
+  const th = e.target.closest("th"); if (!th) return;
+  const c = COLS.find(c => c.k === th.dataset.k); if (c.nosort) return;
+  if (sort.k === c.k) { sort.dir > 0 ? sort.dir = -1 : (sort = {k: null, dir: 1}); } else sort = {k: c.k, dir: 1};
+  localStorage.sort = JSON.stringify(sort); refresh(true);
+});
+
+function playerOnView(p) {
+  // the player shows our list if it is pinned to a list with the same name and length
+  return p.browser && p.browser.pinned && p.browser.source === viewName() && p.browser.count === view.length;
+}
+
+function renderRows() {
+  const cur = new Map(), loaded = new Map();
+  for (const p of players) {
+    if (playerOnView(p)) cur.set(p.browser.index, [...(cur.get(p.browser.index) || []), p.player]);
+    if (p.loaded) loaded.set(p.loaded, [...(loaded.get(p.loaded) || []), p.player]);
+  }
+  const LIMIT = 3000;
+  const rows = view.slice(0, LIMIT).map((t, i) => {
+    const c = cur.get(i), l = loaded.get(t.path);
+    const marks = (c || []).map(n => `<span class="mark" style="background:${pcolor(n)}" title="selezione lettore ${n}">${n}</span>`).join("")
+      + (l ? `<span title="caricata sul lettore ${l.join(", ")}">▶</span>` : "");
+    const style = c ? ` style="--pc:${pcolor(c[0])}"` : "";
+    return `<tr data-i="${i}" class="${c ? "cursor" : ""}${l ? " loaded" : ""}"${style}>` + COLS.map(col => {
+      let v = col.k === "marks" ? marks : col.k === "duration" ? fmtDur(t.duration) : col.k === "bpm" ? (t.bpm || "")
+            : col.k === "played" ? (t.played || "") : esc(t[col.k]);
+      return `<td class="${col.cls || ""}" title="${col.k === "marks" ? "" : esc(t[col.k])}">${v}</td>`;
+    }).join("") + "</tr>";
+  });
+  $("rows").innerHTML = rows.join("");
+  $("hint").textContent = view.length > LIMIT ? `Mostrate le prime ${LIMIT} di ${view.length}: usa i filtri per restringere (sul lettore ci sono tutte).`
+    : (!view.length ? "Nessuna traccia." : "");
+}
+
+$("rows").addEventListener("click", e => {
+  const tr = e.target.closest("tr"); if (!tr) return;
+  const i = Number(tr.dataset.i);
+  for (const p of players.filter(p => targets.has(p.player) && playerOnView(p))) api("/api/cursor", {player: p.player, index: i});
+  setTimeout(pollPlayers, 100);
+});
+$("rows").addEventListener("dblclick", async e => {
+  const tr = e.target.closest("tr"); if (!tr) return;
+  const t = view[Number(tr.dataset.i)];
+  const tg = players.filter(p => targets.has(p.player));
+  if (!tg.length) return toast("Scegli prima un lettore in alto");
+  for (const p of tg) {
+    const r = await api("/api/load", {player: p.player, path: t.path});
+    if (r.ok) toast(`"${t.title}" → lettore ${p.player}`);
+    else if (r.playing) toast(`Il lettore ${p.player} sta suonando`, "Carica comunque", () =>
+      api("/api/load", {player: p.player, path: t.path, force: true}));
+    else toast(r.error || "errore");
+  }
+});
+
+// ---- players ------------------------------------------------------------
+function renderPlayers() {
+  const el = $("players");
+  if (!players.length) { el.innerHTML = `<span class="noplayer">nessun lettore collegato</span>`; return; }
+  el.innerHTML = players.map(p => {
+    const b = p.browser, mine = playerOnView(p);
+    const where = b ? (mine ? `segue questa lista · ${b.index + 1}/${b.count}` :
+                      (b.source ? `${b.pinned ? "lista PC" : "dal lettore"}: ${b.source}` : "")) : "";
+    return `<div class="player${targets.has(p.player) ? " target" : ""}" data-p="${p.player}" style="--pc:${pcolor(p.player)}"
+              title="Clic: la lista scelta qui va su questo lettore">
+      <div class="num">${p.player}</div>
+      <div class="info"><span class="state ${p.state_name}">${p.state_name}${p.linked ? "" : " · scollegato"}</span>
+        <span class="title">${esc(p.title || "—")}</span>
+        <span class="state">${esc(where)}</span></div>
+      <span class="send">${targets.has(p.player) ? "● lista" : "○"}</span></div>`;
+  }).join("");
+}
+$("players").addEventListener("click", e => {
+  const el = e.target.closest(".player"); if (!el) return;
+  const n = Number(el.dataset.p);
+  targets.has(n) ? targets.delete(n) : targets.add(n);
+  localStorage.targets = JSON.stringify([...targets]);
+  lastPushed = ""; renderPlayers(); schedulePush();
+});
+
+let lastPlayers = "";
+async function pollPlayers() {
+  try { players = await api("/api/players"); } catch { players = []; }
+  if (players.length && !players.some(p => targets.has(p.player)) && !localStorage.targets) {
+    targets.add(players[0].player); localStorage.targets = JSON.stringify([...targets]); schedulePush();
+  }
+  const s = JSON.stringify(players);
+  if (s !== lastPlayers) {
+    lastPlayers = s; renderPlayers(); renderRows();
+    const p = players.find(p => targets.has(p.player) && playerOnView(p));
+    if (p) document.querySelector(`tr[data-i="${p.browser.index}"]`)?.scrollIntoView({block: "nearest"});
+  }
+}
+
+async function loadLibrary() {
+  LIB = await api("/api/library");
+  byId = new Map(LIB.tracks.map(t => [t.id, t]));
+  LIB.tracks.sort((a, b) => (a.artist + a.title).localeCompare(b.artist + b.title, "it", {sensitivity: "base"}));
+  renderSources(); refresh(false);
+}
+
+loadLibrary().then(pollPlayers);
+setInterval(pollPlayers, 700);
+</script>
+</body>
+</html>
+"""
