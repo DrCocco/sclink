@@ -10,10 +10,10 @@ then chunks: char tag[4], u32 len, u8 data[len]
 
 | tag | len | meaning | notes |
 |---|---|---|---|
-| CUEP | 4 | cue point position, ms (i32, -1 = unset) | ms inferred, see below |
+| CUEP | 4 | cue point position, ms (i32, -1 = unset) | confirmed |
 | H1PT…H8PT | 4 | hot cue 1–8 position, ms | -1 = empty |
 | LPP1, LPP2 | 4 | loop in / out, ms | |
-| CUEB | 4 | BPM × 10 at the cue point | 1648 ↔ BPM 164.8 |
+| CUEB | 4 | BPM × 10 of the beat at the cue | `bpm10[i]` where `beat_ms[i] == CUEP` |
 | H1PB…H8PB | 4 | BPM × 10 at each hot cue | |
 | LP1B, LP2B | 4 | BPM × 10 at loop in / out | |
 | WAVE | 1024 | overview waveform, one byte per column | |
