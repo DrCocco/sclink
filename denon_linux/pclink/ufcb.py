@@ -13,9 +13,11 @@ Status types: 1 status (STATUS1), 2 track to load (STATUS2), 3 text for the disp
 from __future__ import annotations
 
 import logging
+import os
 import struct
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 log = logging.getLogger("pclink.ufcb")
 
@@ -87,6 +89,11 @@ def response(status_type: int, payload: bytes, elm2: tuple[int, int] = (0, 8)) -
     return bytes(hdr) + payload
 
 
+def default_state_dir() -> Path:
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    return base / "denon-linux" / "DENONDJ2"
+
+
 @dataclass
 class PlayerSession:
     ip: str
@@ -105,9 +112,48 @@ class PlayerSession:
 
 
 class UfcbServer:
-    def __init__(self, library=None):
+    def __init__(self, library=None, hotlist_dir: Path | None = None):
         self.players: dict[tuple[str, int], PlayerSession] = {}
         self.library = library  # browser.Library, enables browsing from the player
+        self.hotlist_dir = hotlist_dir or default_state_dir()
+        self.hotlist_holder: int | None = None  # player_no holding write access to the shared hot list
+        self.hotlist_since = 0.0
+        self._hotlist_before: tuple[bytes, bytes] = (b"", b"")
+
+    def _hotlist_files(self) -> tuple[bytes, bytes]:
+        from . import hotlist
+
+        def rd(name):
+            try:
+                return (self.hotlist_dir / name).read_bytes()
+            except OSError:
+                return b""
+        return rd(hotlist.HDR_NAME), rd(hotlist.LST_NAME)
+
+    def _hotlist_access(self, s: PlayerSession, release: bool) -> bool:
+        """HotList::GetWriteAccess / ReleaseWriteAccess: one holder at a time, a stale lock expires after 5 s."""
+        from . import hotlist
+
+        now = time.monotonic()
+        if not release:
+            if self.hotlist_holder not in (None, s.player_no) and now - self.hotlist_since < 5:
+                log.info("player %d hot list write access denied (held by player %d)", s.player_no,
+                         self.hotlist_holder)
+                return False
+            self.hotlist_holder, self.hotlist_since = s.player_no, now
+            self._hotlist_before = self._hotlist_files()
+            log.info("player %d hot list write access granted", s.player_no)
+            return True
+        if self.hotlist_holder == s.player_no:
+            self.hotlist_holder = None
+        hdr, lst = self._hotlist_files()
+        if (hdr, lst) != self._hotlist_before:
+            log.info("player %d hot list written: header %s, list %d bytes", s.player_no, hdr[:64].hex(), len(lst))
+        items = hotlist.parse(hdr, lst)
+        log.info("player %d released hot list: %d items", s.player_no, sum(i.valid for i in items))
+        for i in items:
+            log.info("  %s player %d flag %d: %s (%s)", "+" if i.valid else "-", i.player_no, i.flag, i.title, i.path)
+        return False
 
     def load(self, player_no: int | None, track: TrackInfo, force: bool = False) -> list[PlayerSession]:
         """Queue a track; it is delivered with the next Status reply and the player loads it.
@@ -182,7 +228,8 @@ class UfcbServer:
         if cmd == CMD_HOTLIST:
             if s.pending is not None:
                 return self._status(s)
-            return response(ST_HOTLIST, status5(len(p) >= 1 and p[0] == 0), self._elm2(s))
+            granted = self._hotlist_access(s, release=len(p) >= 1 and p[0] != 0)
+            return response(ST_HOTLIST, status5(granted), self._elm2(s))
         if cmd == CMD_TITLE:
             if len(p) >= 4:
                 n = struct.unpack_from("<H", p, 2)[0]

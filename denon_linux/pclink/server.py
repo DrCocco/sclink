@@ -90,7 +90,7 @@ class PcLinkServer:
         from .browser import Library
 
         self.library = Library(self.fs.roots, mixxx_db)
-        self.ufcb = UfcbServer(self.library)
+        self.ufcb = UfcbServer(self.library, hotlist_dir=self.fs.state_dir)
         self.ufcb.on_load = lambda t: self._export_root()
         self.bind = bind
         self.mixxx_db = mixxx_db
@@ -101,14 +101,25 @@ class PcLinkServer:
         import importlib
 
         from . import browser as browser_mod
+        from . import nfs as nfs_mod
         from . import ufcb as ufcb_mod
 
+        nfs_mod = importlib.reload(nfs_mod)
         browser_mod = importlib.reload(browser_mod)
         ufcb_mod = importlib.reload(ufcb_mod)
         globals()["TrackInfo"] = ufcb_mod.TrackInfo
+        globals()["dispatch"] = nfs_mod.dispatch
+        # NFS: keep every handle already given out (the playing file's included), so reads never go stale.
+        old_fs, old_rpc = self.fs, self.rpc
+        self.fs = nfs_mod.FileSystem(old_fs.roots, old_fs.state_dir)
+        for i, path in old_fs._by_id.items():
+            self.fs._by_id.setdefault(i, path)
+        self.rpc = nfs_mod.RpcServices(self.fs, old_rpc.export_path, old_rpc.mountd_port)
+        self.rpc.extra_exports = list(old_rpc.extra_exports)
         self.library = browser_mod.Library(self.fs.roots, self.mixxx_db)
         old = self.ufcb
-        self.ufcb = ufcb_mod.UfcbServer(self.library)
+        self.ufcb = ufcb_mod.UfcbServer(self.library, hotlist_dir=self.fs.state_dir)
+        self.ufcb.hotlist_holder, self.ufcb.hotlist_since = old.hotlist_holder, old.hotlist_since
         self.ufcb.on_load = lambda t: self._export_root()
         for key, s in old.players.items():
             n = ufcb_mod.PlayerSession(s.ip, s.player_no, linked=s.linked, counter=s.counter + 1,

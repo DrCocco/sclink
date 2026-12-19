@@ -213,6 +213,8 @@ class RpcServices:
             with open(p, "rb") as f:
                 f.seek(off)
                 data = f.read(min(count, MAX_READ))
+            if p.parent == self.fs.state_dir:
+                log.info("%s READ %s @%d: %d bytes %s", peer[0], p.name, off, len(data), data[:16].hex())
             return p32(NFS_OK) + fattr(p, fid) + popaque(data)
         if proc == 16:  # READDIR
             cookie = struct.unpack(">I", u.fixed(4))[0]
@@ -234,6 +236,7 @@ class RpcServices:
             mode, uid, gid, size = u.u32(), u.u32(), u.u32(), u.u32()
             if size != 0xFFFFFFFF:
                 os.truncate(p, size)
+            log.info("%s SETATTR %s size=%s", peer[0], p.name, "-" if size == 0xFFFFFFFF else size)
             return p32(NFS_OK) + fattr(p, fid)
         if proc == 8:  # WRITE
             if not self.fs.writable(p):
@@ -243,6 +246,8 @@ class RpcServices:
             with open(p, "r+b") as f:
                 f.seek(off)
                 f.write(data)
+            log.info("%s WRITE %s @%d +%d: %s", peer[0], p.name, off, len(data),
+                     data[:64].hex() + ("..." if len(data) > 64 else ""))
             return p32(NFS_OK) + fattr(p, fid)
         if proc == 5:  # READLINK
             return p32(NFSERR_PERM)

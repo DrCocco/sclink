@@ -65,3 +65,38 @@ def test_no_load_while_playing():
     srv.handle(struct.pack(">HHI", 2, 2, len(playing)) + playing, peer)
     assert not srv.load(2, TrackInfo("/m/a.mp3"))
     assert srv.load(2, TrackInfo("/m/a.mp3"), force=True)
+
+
+def test_hotlist_roundtrip(tmp_path):
+    from denon_linux.pclink import hotlist
+
+    hotlist.write(tmp_path, [])
+    assert (tmp_path / "SHRHTHDR.dat").read_bytes() == b"\x00" * 8
+    a = hotlist.HotItem(2, "/music/a.mp3", title="A", artist="X", bpm=128)
+    assert hotlist.append(tmp_path, a)
+    assert not hotlist.append(tmp_path, a)  # no duplicates
+    assert hotlist.append(tmp_path, hotlist.HotItem(0, "/music/b.mp3", title="B"))
+    hdr = (tmp_path / "SHRHTHDR.dat").read_bytes()
+    assert hdr == bytes.fromhex("00000000 02000000 01000200 01000000")
+    assert len((tmp_path / "SHRHTLST.dat").read_bytes()) == 4 + 2 * 0xA0A
+    items = hotlist.read(tmp_path)
+    assert [(i.player_no, i.title, i.artist, i.bpm, i.path) for i in items] == [
+        (2, "A", "X", 128, "/music/a.mp3"), (0, "B", "", 0, "/music/b.mp3")]
+    assert hotlist.remove(tmp_path, "/music/a.mp3")
+    assert [i.title for i in hotlist.read(tmp_path)] == ["B"]
+
+
+def test_hotlist_write_access(tmp_path):
+    from denon_linux.pclink.ufcb import UfcbServer
+
+    srv = UfcbServer(hotlist_dir=tmp_path)
+
+    def hot(player, op):
+        body = struct.pack(">HHI", player, 8, 8) + bytes([4, 0, 0, 0, op, player, 0xE0, 0])
+        out = srv.handle(body, ("169.254.0.%d" % player, 1))
+        return struct.unpack_from("<h", out, 8 + 12)[0]
+
+    assert hot(2, 0) == 1
+    assert hot(1, 0) == 0  # player 2 holds it
+    hot(2, 1)
+    assert hot(1, 0) == 1
