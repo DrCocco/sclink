@@ -67,7 +67,44 @@ The PC reply body echoes `00 02 00 <cmd>`, a length, then an inner header `01 00
 with an incrementing sequence byte. Payload fields are little-endian; the outer framing is big-endian.
 Tool: `tools/ufcb.py` (input: `tshark -T fields -e frame.number -e frame.time_relative -e ip.src -e udp.srcport -e udp.dstport -e udp.payload`).
 
+## Load-a-track flow (implemented in `denon_linux/pclink`, verified on 2026-12-19)
+Both an mp3 and an m4a loaded and played from Linux, with hot cues and loop at the right place.
+
+How it works:
+- PC-Link is a **remote control of the Engine screen**. The player's knob and buttons move the selection in
+  Engine's browser. The player display only shows the selected track (MusicInfo fields: 0 genre, 1 artist, 2 album,
+  3 title, 4 file name, 5 directory).
+- The outer UFCB u16 before cmd is **`u8 0, u8 player number`** (the SC2900 under test is player 2).
+- Request data: `u16 len, u8 flags, u8 checksum, params`. The checksum is the sum of the bytes.
+- Response data: `RPC_HEADER` (LE) = `s16 1, s16 type, s16 payload_len+12, u8 0, u8 checksum, s16 elm2[2]`, then the payload.
+  The checksum is `(sum(header with checksum 0) + sum(payload)) & 0xff`.
+
+| type | payload |
+|---|---|
+| 1 STATUS1 | `s16 counter, s16 0, s16 order[4]` |
+| 2 STATUS2 | track to load: `s16 0, s16 bpm, genre[256], artist[256], album[256], title[256], path[260] (UTF-16LE code units), s16 0, s16 0` |
+| 3 STATUS3 | display text: `s16 valid, s16 bpm, s16 field, s16 nchars, chars, s16 0` |
+| 4 STATUS4 | empty |
+| 5 STATUS5 | hot list write access: `s16 granted, s16 0` |
+
+- Status (player → PC) params: `u8 play_state, u8 track_confirmed, u8 storage, u8 ?, char volume[16]`.
+- Link params: `ip player, ip pc, u8 connect`.
+- Title params: `s16 ?, s16 nchars, UTF-16 title`.
+- **Sending a track** (Engine `DMPlayer::sendMusicPath` → `confirmCurrentMusic`): every reply is STATUS2 until a Status
+  arrives with `track_confirmed = 1`. Engine also adds `/` to the EXPORT list (`addRefExportPath`). The player then does
+  `MNT "/"`, LOOKUPs the absolute path component by component, reads `.DDJMEMO/<stem><memo ext>` and streams the audio.
+
+Details that matter, and that the captures alone did not show:
+- **mountd must not be announced on port 4321**, the player's own mountd port. The player ignores it and keeps
+  broadcasting. Engine used a high port (42039).
+- The EXPORT group must be the **server's own address** (`<pc ip>/255.255.0.0`), not the player's.
+- Engine answers EXPORT with an empty list for the first seconds, but that is not required.
+- The player writes the shared hot list (`SHRHTHDR.dat` / `SHRHTLST.dat`) in the first export with SETATTR (truncate) + WRITE.
+
 ## TODO
+- Browsing with the player's knob: emulate Engine's windows (Window/Scroll/Enter/Clear, `getWindowState`, `elm2`).
+- Hot list.
+- Engine on Mac never answered from more than one computer; behaviour with 2 players is not tested yet.
 - Decode every payload field (decompile `DMServer::userCb_*`, `makeResponse`, `makeRpcStatus1`).
 - `.DDJMEMO/*.mac` sidecar format.
 - Decode the UFCB RPC procedures and arguments (decompile `_tkfUFCBd`, `DMServer::userCbMain`).
