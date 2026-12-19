@@ -308,4 +308,8 @@ class Browser:
         flags = 0
         for pane in self.filters:
             flags |= 1 << pane
+        if self.active in (W_PLAYLISTS, W_CRATES, W_HOTLIST, W_FOLDERS):
+            # The firmware never asks MusicInfo in these windows (with Engine the names were on the computer
+            # screen). Report the track list as active, so it asks and shows the name we return.
+            return flags, W_TRACKS
         return flags, self.active
