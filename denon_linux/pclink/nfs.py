@@ -230,14 +230,12 @@ class RpcServices:
                 size += len(ent)
                 i += 1
             return p32(NFS_OK) + body + p32(0, 1 if i >= len(names) else 0)
-        if proc == 2:  # SETATTR (the player truncates the hot list files)
-            if not self.fs.writable(p):
-                return p32(NFSERR_ROFS)
+        if proc == 2:  # SETATTR
+            # Engine's FilSiNE server ignores SETATTR and answers NFSERR_STALE (_tkfFSSetAttribute). The player
+            # tries to truncate the hot list files before reading them; truncating for real wipes the list.
             mode, uid, gid, size = u.u32(), u.u32(), u.u32(), u.u32()
-            if size != 0xFFFFFFFF:
-                os.truncate(p, size)
-            log.info("%s SETATTR %s size=%s", peer[0], p.name, "-" if size == 0xFFFFFFFF else size)
-            return p32(NFS_OK) + fattr(p, fid)
+            log.info("%s SETATTR %s size=%s ignored", peer[0], p.name, "-" if size == 0xFFFFFFFF else size)
+            return p32(NFSERR_STALE)
         if proc == 8:  # WRITE
             if not self.fs.writable(p):
                 return p32(NFSERR_ROFS)
