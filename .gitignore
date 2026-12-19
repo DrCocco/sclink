@@ -1,10 +1,11 @@
-# Proprietary Denon installers and extracted binaries
-*.zip
+# Extracted proprietary binaries (the original installers live in vendor/)
 *.dmg
 *.exe
 *.msi
 *.cab
 extracted/
+*.zip
+!vendor/**/*.zip
 # Personal reference data (libraries, pcaps, USB snapshots)
 samples/
 *.pcap
