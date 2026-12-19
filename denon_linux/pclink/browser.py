@@ -151,6 +151,7 @@ class Browser:
     track_index: int = 0
     trees: dict[int, list[TreeLevel]] = field(default_factory=dict)  # window -> stack of levels
     version: int = 0  # bumped whenever what the display shows changes
+    origin: int | None = None  # tree window the current track list was opened from
 
     # -- data ------------------------------------------------------------
     def _base_tracks(self) -> list[TrackInfo]:
@@ -212,9 +213,22 @@ class Browser:
     def window(self, w: int):
         if w == W_SEARCH:
             return  # no way to type on the player
+        if w in W_PANES and self.origin is not None:
+            # BACK: the firmware moves one column left (track list -> pane 3 -> ... -> pane 0). We use it to go
+            # back from a playlist/crate/folder's tracks to the list, then up one folder level.
+            if self.active == W_TRACKS:
+                self.active = self.origin
+            elif len(stack := self._tree(self.active)) > 1:
+                stack.pop()
+                self._select_tree_item(self.active)
+            self._changed()
+            return
         self.active = w
         if w in (W_PLAYLISTS, W_CRATES, W_HOTLIST, W_FOLDERS):
+            self.origin = w
             self._select_tree_item(w)
+        elif w == W_TRACKS and self.origin is not None and self.source is None:
+            self.origin = None
         self._changed()
 
     def scroll(self, down: bool):
@@ -260,7 +274,7 @@ class Browser:
             elif it is not None and it.children is not None and (sub := it.children()):
                 stack.append(TreeLevel(sub))
                 self._select_tree_item(w)
-            elif mode == 0:
+            elif mode in (0, 3):
                 self.active = W_TRACKS
             self._changed()
         return None
@@ -270,7 +284,14 @@ class Browser:
             self.filters.pop(n, None)
             self.pane_index.pop(n, None)
         elif n == 4:
-            self.window(W_CRATES)
+            # FORWARD key (Engine used it to focus the crate tree): open the selected playlist/crate/folder,
+            # or go from a filter pane to the track list. Never loads a track.
+            if self.active in (W_PLAYLISTS, W_CRATES, W_HOTLIST, W_FOLDERS):
+                self.enter(3)
+                return
+            if self.active in W_PANES:
+                self.active = W_TRACKS
+            self._changed()
             return
         elif n == 6:
             self.window(W_FOLDERS)
