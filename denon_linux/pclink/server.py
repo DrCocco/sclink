@@ -87,9 +87,17 @@ class PcLinkServer:
                 f.write_bytes(init)
         self.fs = FileSystem(roots, state_dir)
         self.rpc = RpcServices(self.fs, EXPORT_PATH, MOUNTD_PORT)
-        self.ufcb = UfcbServer()
+        from .browser import Library
+
+        self.library = Library(self.fs.roots, mixxx_db)
+        self.ufcb = UfcbServer(self.library)
+        self.ufcb.on_load = lambda t: self._export_root()
         self.bind = bind
         self.mixxx_db = mixxx_db
+
+    def _export_root(self):
+        if "/" not in self.rpc.extra_exports:
+            self.rpc.extra_exports.append("/")
 
     def _ufcb(self, data, addr):
         c = parse_call(data)
@@ -107,8 +115,7 @@ class PcLinkServer:
                 if not path.is_file() or not self.fs.visible(path):
                     return json.dumps({"ok": False, "error": f"{path} is not a file under the shared roots"}).encode()
                 t = track_info(path, self.mixxx_db)
-                if "/" not in self.rpc.extra_exports:
-                    self.rpc.extra_exports.append("/")
+                self._export_root()
                 hit = self.ufcb.load(req.get("player"), t)
                 if not hit:
                     return json.dumps({"ok": False, "error": "no linked player"}).encode()

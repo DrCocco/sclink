@@ -47,6 +47,7 @@ class FileSystem:
         self.state_dir = Path(os.path.realpath(state_dir))
         self._by_id: dict[int, Path] = {}
         self._by_path: dict[Path, int] = {}
+        self.generation = os.urandom(4)
         self.handle(Path("/"))
 
     # -- handles ---------------------------------------------------------
@@ -56,12 +57,13 @@ class FileSystem:
             i = len(self._by_id) + 1
             self._by_id[i] = p
             self._by_path[p] = i
-        return struct.pack(">IQ", 0x44454E4F, i).ljust(FH_SIZE, b"\x00")  # "DENO"
+        # "DENO" + per-run generation + id: handles from a previous server run come back as NFSERR_STALE
+        return struct.pack(">I4sQ", 0x44454E4F, self.generation, i).ljust(FH_SIZE, b"\x00")
 
     def path(self, fh: bytes) -> Path | None:
-        if len(fh) != FH_SIZE or fh[:4] != b"DENO":
+        if len(fh) != FH_SIZE or fh[:4] != b"DENO" or fh[4:8] != self.generation:
             return None
-        return self._by_id.get(struct.unpack_from(">Q", fh, 4)[0])
+        return self._by_id.get(struct.unpack_from(">Q", fh, 8)[0])
 
     # -- policy ----------------------------------------------------------
     def _inside(self, p: Path, base: Path) -> bool:
@@ -110,7 +112,7 @@ class RpcServices:
         self.extra_exports: list[str] = []
 
     def _fileid(self, fh: bytes) -> int:
-        return struct.unpack_from(">Q", fh, 4)[0]
+        return struct.unpack_from(">Q", fh, 8)[0]
 
     # -- portmapper v2 ---------------------------------------------------
     def pmap(self, c: Call, peer) -> bytes | None:

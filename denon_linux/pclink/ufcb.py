@@ -98,11 +98,14 @@ class PlayerSession:
     volume: str = ""
     title: str = ""
     last_seen: float = field(default_factory=time.monotonic)
+    browser: object = None  # browser.Browser
+    shown_version: int = -1
 
 
 class UfcbServer:
-    def __init__(self):
+    def __init__(self, library=None):
         self.players: dict[tuple[str, int], PlayerSession] = {}
+        self.library = library  # browser.Library, enables browsing from the player
 
     def load(self, player_no: int | None, track: TrackInfo) -> list[PlayerSession]:
         """Queue a track; it is delivered with the next Status reply and the player loads it."""
@@ -119,15 +122,26 @@ class UfcbServer:
         s = self.players.get((peer[0], player_no))
         if s is None:
             s = self.players[(peer[0], player_no)] = PlayerSession(peer[0], player_no)
+            if self.library is not None:
+                from .browser import Browser
+
+                s.browser = Browser(self.library)
         s.last_seen = time.monotonic()
         params = req[4:]
         out = self._handle(s, cmd, params)
         return struct.pack(">HHI", player_no, cmd, len(out)) + out
 
+    def _elm2(self, s: PlayerSession) -> tuple[int, int]:
+        return s.browser.elm2() if s.browser is not None else (0, 8)
+
     def _status(self, s: PlayerSession) -> bytes:
         if s.pending is not None:
-            return response(ST_MUSIC, status2(s.pending))
-        return response(ST_STATUS, status1(s.counter))
+            return response(ST_MUSIC, status2(s.pending), self._elm2(s))
+        if s.browser is not None and s.browser.version != s.shown_version:
+            # the counter tells the player that the selection changed and it should ask MusicInfo again
+            s.shown_version = s.browser.version
+            s.counter += 1
+        return response(ST_STATUS, status1(s.counter), self._elm2(s))
 
     def _handle(self, s: PlayerSession, cmd: int, p: bytes) -> bytes:
         name = CMD_NAMES.get(cmd, str(cmd))
@@ -157,16 +171,39 @@ class UfcbServer:
             if s.pending is not None:
                 return self._status(s)
             fieldno = p[2] if len(p) >= 3 else FIELD_TITLE
-            return response(ST_TEXT, status3(s.current, fieldno))
+            shown = s.browser.display(fieldno) if s.browser is not None else s.current
+            if shown is not None:
+                log.debug("player %d display field %d: %s", s.player_no, fieldno, shown.field(fieldno))
+            return response(ST_TEXT, status3(shown, fieldno), self._elm2(s))
         if cmd == CMD_HOTLIST:
             if s.pending is not None:
                 return self._status(s)
-            return response(ST_HOTLIST, status5(len(p) >= 1 and p[0] == 0))
+            return response(ST_HOTLIST, status5(len(p) >= 1 and p[0] == 0), self._elm2(s))
         if cmd == CMD_TITLE:
             if len(p) >= 4:
                 n = struct.unpack_from("<H", p, 2)[0]
                 s.title = p[4 : 4 + 2 * n].decode("utf-16-le", "replace")
                 log.info("player %d loaded: %s", s.player_no, s.title)
             return self._status(s)
-        # Window / Scroll / Enter / Clear: no browsing UI yet, just report status
+        b = s.browser
+        if b is not None and len(p) >= 1:
+            if cmd == CMD_WINDOW:
+                b.window(p[0])
+            elif cmd == CMD_SCROLL:
+                b.scroll(p[0] != 0)
+            elif cmd == CMD_ENTER:
+                t = b.enter(p[0])
+                if t is not None:
+                    log.info("player %d selected %s", s.player_no, t.path)
+                    s.pending = t
+                    s.current = t
+                    s.counter += 1
+                    self.on_load(t)
+            elif cmd == CMD_CLEAR:
+                b.clear(p[0])
+            log.info("player %d %s %d -> window %d, source %r, filters %s", s.player_no, name, p[0], b.active,
+                     b.source.name if b.source else None, b.filters)
         return self._status(s)
+
+    def on_load(self, track: TrackInfo):
+        """Hook: called when the player picks a track (the server adds "/" to the exports)."""
