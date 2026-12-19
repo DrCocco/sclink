@@ -1,0 +1,56 @@
+import struct
+from pathlib import Path
+
+from denon_linux.pclink.nfs import FileSystem, RpcServices
+from denon_linux.pclink.rpc import Call, putf16
+from denon_linux.pclink.ufcb import TrackInfo, UfcbServer, response, status1, status2
+
+
+def test_status_reply_matches_engine():
+    # captured Engine reply to a Status call (checksum 0x29)
+    assert response(1, status1(1), (0, 8)).hex() == "010001001800002900000800010000000000010002000300"
+
+
+def test_status2_layout():
+    t = TrackInfo("/m/a.mp3", title="T", artist="A", album="B", genre="G", bpm=120)
+    p = status2(t)
+    assert len(p) == 0xA10
+    assert struct.unpack_from("<hh", p, 0) == (0, 120)
+    assert p[4:6] == b"G\x00" and p[0x204:0x206] == b"A\x00" and p[0x404:0x406] == b"B\x00"
+    assert p[0x604:0x606] == b"T\x00" and p[0x804:0x804 + 16] == "/m/a.mp3".encode("utf-16-le")
+    r = response(2, p, (8, 8))
+    assert struct.unpack_from("<h", r, 4)[0] == 0xA1C  # as in the capture
+
+
+def test_load_flow():
+    srv = UfcbServer()
+    peer = ("169.254.97.112", 49153)
+    link = bytes.fromhex("100000aa" "a9fe6170" "a9fe2456" "01000000")
+    srv.handle(struct.pack(">HHI", 2, 1, len(link)) + link, peer)
+    assert srv.load(2, TrackInfo("/m/a.mp3", title="T"))
+    status = bytes.fromhex("18000018") + bytes(20)
+    out = srv.handle(struct.pack(">HHI", 2, 2, len(status)) + status, peer)
+    assert struct.unpack_from("<h", out, 8 + 2)[0] == 2  # STATUS2: load this track
+    confirm = bytes.fromhex("18000019") + b"\x00\x01" + bytes(18)
+    srv.handle(struct.pack(">HHI", 2, 2, len(confirm)) + confirm, peer)
+    out = srv.handle(struct.pack(">HHI", 2, 2, len(status)) + status, peer)
+    assert struct.unpack_from("<h", out, 8 + 2)[0] == 1
+
+
+def test_nfs_policy(tmp_path):
+    music = tmp_path / "music"
+    (music / "x").mkdir(parents=True)
+    (music / "x" / "a.mp3").write_bytes(b"abc")
+    (tmp_path / "secret").write_text("no")
+    fs = FileSystem([music], tmp_path / "state")
+    (tmp_path / "state").mkdir()
+    root = Path("/")
+    p = root
+    for part in music.parts[1:]:
+        p = fs.lookup(p, part)
+        assert p is not None
+    assert fs.lookup(p, "x") and fs.lookup(p / "x", "a.mp3")
+    assert fs.lookup(tmp_path, "secret") is None
+    svc = RpcServices(fs, "/DENONDJ2")
+    r = svc.mount(Call(1, 100005, 1, 1, putf16("/")), ("1.2.3.4", 1))
+    assert struct.unpack_from(">I", r, 24)[0] == 0

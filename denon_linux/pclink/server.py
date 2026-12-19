@@ -1,0 +1,158 @@
+"""PC-Link server: lets SC2900/SC3900 players link to this computer and load tracks from it.
+
+Run `denon-linux pclink serve --root ~/Music`, then `denon-linux pclink load [--player N] FILE`.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import socket
+import sqlite3
+from pathlib import Path
+
+from .nfs import (MOUNTD_PORT, NFS_PORT, PMAP_PORT, PROG_MOUNT, PROG_NFS, PROG_PMAP, PROG_UFCB, UFCB_PORT,
+                  FileSystem, RpcServices, dispatch)
+from .rpc import parse_call, reply
+from .ufcb import TrackInfo, UfcbServer
+
+log = logging.getLogger("pclink")
+
+EXPORT_PATH = "/DENONDJ2"
+
+
+def control_socket_path() -> Path:
+    return Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "denon-linux-pclink.sock"
+
+
+def default_state_dir() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "denon-linux" / "DENONDJ2"
+
+
+def track_info(path: Path, mixxx_db: Path | None = None) -> TrackInfo:
+    t = TrackInfo(path=str(path), title=path.stem)
+    db = mixxx_db or Path.home() / ".mixxx" / "mixxxdb.sqlite"
+    if db.exists():
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            row = con.execute(
+                "SELECT l.title, l.artist, l.album, l.genre, l.bpm FROM library l "
+                "JOIN track_locations tl ON tl.id = l.location WHERE tl.location = ?",
+                (str(path),),
+            ).fetchone()
+            con.close()
+            if row:
+                t.title = row[0] or t.title
+                t.artist, t.album, t.genre = row[1] or "", row[2] or "", row[3] or ""
+                t.bpm = int(round(row[4] or 0))
+        except sqlite3.Error as e:
+            log.warning("Mixxx DB: %s", e)
+    return t
+
+
+class _Udp(asyncio.DatagramProtocol):
+    def __init__(self, name, handler):
+        self.name = name
+        self.handler = handler
+        self.transport = None
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, addr):
+        try:
+            out = self.handler(data, addr)
+        except Exception:
+            log.exception("%s: error handling packet from %s", self.name, addr)
+            return
+        if out:
+            self.transport.sendto(out, addr)
+
+
+def _udp_socket(port: int, bind: str) -> socket.socket:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.bind((bind, port))
+    return s
+
+
+class PcLinkServer:
+    def __init__(self, roots: list[Path], state_dir: Path, bind: str = "0.0.0.0", mixxx_db: Path | None = None):
+        state_dir.mkdir(parents=True, exist_ok=True)
+        for name, init in (("SHRHTHDR.dat", b"\x00" * 8), ("SHRHTLST.dat", b"")):
+            f = state_dir / name
+            if not f.exists():
+                f.write_bytes(init)
+        self.fs = FileSystem(roots, state_dir)
+        self.rpc = RpcServices(self.fs, EXPORT_PATH, MOUNTD_PORT)
+        self.ufcb = UfcbServer()
+        self.bind = bind
+        self.mixxx_db = mixxx_db
+
+    def _ufcb(self, data, addr):
+        c = parse_call(data)
+        if c is None:
+            return None
+        if c.prog != PROG_UFCB or c.proc != 1:
+            return reply(c.xid, stat=1)
+        return reply(c.xid, self.ufcb.handle(c.args, addr))
+
+    def _control(self, data, addr):
+        try:
+            req = json.loads(data)
+            if req.get("cmd") == "load":
+                path = Path(req["path"]).resolve()
+                if not path.is_file() or not self.fs.visible(path):
+                    return json.dumps({"ok": False, "error": f"{path} is not a file under the shared roots"}).encode()
+                t = track_info(path, self.mixxx_db)
+                if "/" not in self.rpc.extra_exports:
+                    self.rpc.extra_exports.append("/")
+                hit = self.ufcb.load(req.get("player"), t)
+                if not hit:
+                    return json.dumps({"ok": False, "error": "no linked player"}).encode()
+                return json.dumps({"ok": True, "players": [s.player_no for s in hit], "title": t.title}).encode()
+            if req.get("cmd") == "status":
+                return json.dumps({"ok": True, "players": [
+                    {"player": s.player_no, "ip": s.ip, "linked": s.linked, "state": s.play_state, "title": s.title}
+                    for s in self.ufcb.players.values()]}).encode()
+            return json.dumps({"ok": False, "error": "unknown command"}).encode()
+        except (ValueError, KeyError) as e:
+            return json.dumps({"ok": False, "error": str(e)}).encode()
+
+    async def run(self):
+        loop = asyncio.get_running_loop()
+        endpoints = [
+            ("portmap", PMAP_PORT, lambda d, a: dispatch(self.rpc, d, a, {PROG_PMAP})),
+            ("mountd", MOUNTD_PORT, lambda d, a: dispatch(self.rpc, d, a, {PROG_MOUNT})),
+            ("nfs", NFS_PORT, lambda d, a: dispatch(self.rpc, d, a, {PROG_NFS})),
+            ("ufcb", UFCB_PORT, self._ufcb),
+        ]
+        for name, port, handler in endpoints:
+            await loop.create_datagram_endpoint(lambda n=name, h=handler: _Udp(n, h), sock=_udp_socket(port, self.bind))
+        ctl = control_socket_path()
+        ctl.unlink(missing_ok=True)
+        cs = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        cs.bind(str(ctl))
+        os.chmod(ctl, 0o600)
+        await loop.create_datagram_endpoint(lambda: _Udp("control", self._control), sock=cs)
+        log.info("PC-Link server up: portmap %d, mountd %d, nfs %d, ufcb %d; roots: %s",
+                 PMAP_PORT, MOUNTD_PORT, NFS_PORT, UFCB_PORT, ", ".join(map(str, self.fs.roots)))
+        log.info("waiting for players (they broadcast every second on the link-local network)")
+        await asyncio.Event().wait()
+
+
+def send_control(req: dict, timeout: float = 3.0) -> dict:
+    ctl = control_socket_path()
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    local = ctl.with_name(f"denon-linux-client-{os.getpid()}.sock")
+    local.unlink(missing_ok=True)
+    s.bind(str(local))
+    try:
+        s.settimeout(timeout)
+        s.sendto(json.dumps(req).encode(), str(ctl))
+        return json.loads(s.recv(65536))
+    finally:
+        s.close()
+        local.unlink(missing_ok=True)

@@ -109,6 +109,49 @@ def cmd_import_mixxx(args) -> int:
     return 0
 
 
+def cmd_pclink_serve(args) -> int:
+    import asyncio
+    import logging
+
+    from .pclink.server import PcLinkServer, default_state_dir
+
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
+    srv = PcLinkServer(
+        [Path(r).expanduser() for r in args.root],
+        Path(args.state_dir).expanduser() if args.state_dir else default_state_dir(),
+        bind=args.bind,
+        mixxx_db=Path(args.mixxx_db) if args.mixxx_db else None,
+    )
+    try:
+        asyncio.run(srv.run())
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def cmd_pclink_load(args) -> int:
+    from .pclink.server import send_control
+
+    r = send_control({"cmd": "load", "path": str(Path(args.file).expanduser().resolve()), "player": args.player})
+    if not r.get("ok"):
+        print("error:", r.get("error"), file=sys.stderr)
+        return 1
+    print(f"sent '{r['title']}' to player(s) {r['players']}")
+    return 0
+
+
+def cmd_pclink_status(args) -> int:
+    from .pclink.server import send_control
+
+    r = send_control({"cmd": "status"})
+    for p in r.get("players", []):
+        print(p)
+    if not r.get("players"):
+        print("no players yet")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="denon-linux", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -131,9 +174,24 @@ def main(argv=None) -> int:
     im.add_argument("--dry-run", action="store_true")
     im.set_defaults(func=cmd_import_mixxx)
 
+    pl = sub.add_parser("pclink", help="PC-Link server for SC2900/SC3900 players")
+    plsub = pl.add_subparsers(dest="pcmd", required=True)
+    sv = plsub.add_parser("serve", help="run the server (players link to this computer)")
+    sv.add_argument("--root", action="append", required=True, help="music folder to share (repeatable)")
+    sv.add_argument("--state-dir", help="writable folder for the shared hot list")
+    sv.add_argument("--bind", default="0.0.0.0")
+    sv.add_argument("--mixxx-db", help="Mixxx database for track metadata")
+    sv.add_argument("-v", "--verbose", action="store_true")
+    sv.set_defaults(func=cmd_pclink_serve)
+    ld = plsub.add_parser("load", help="load a file on a linked player")
+    ld.add_argument("file")
+    ld.add_argument("--player", type=int, help="player number (default: all linked players)")
+    ld.set_defaults(func=cmd_pclink_load)
+    st = plsub.add_parser("status", help="show linked players")
+    st.set_defaults(func=cmd_pclink_status)
+
     for name, help_ in (
         ("export-usb", "build an Engine Target on a USB drive from Mixxx (TODO)"),
-        ("pclink", "PC-Link server for SC2900/SC3900 (TODO)"),
     ):
         s = sub.add_parser(name, help=help_)
         s.set_defaults(func=lambda a, n=name: (print(f"'{n}' not implemented yet", file=sys.stderr), 1)[1])
