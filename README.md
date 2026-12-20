@@ -17,6 +17,8 @@ running [Mixxx](https://mixxx.org) can take Engine's place:
   and import its playlists, crates, BPM / beat grids, hot cues and play counts into Mixxx. Playlists from an iTunes
   `Library.xml` can be merged in too.
 
+![The web UI: a Mixxx playlist sent to player 1, whose cursor is on the highlighted row](docs/images/webui.png)
+
 Everything was worked out by observing the players and Engine 1.5.2 (network captures, file formats, the program
 itself). The findings are written up in [`docs/`](docs) for anyone working on these players.
 
@@ -33,7 +35,7 @@ itself). The findings are written up in [`docs/`](docs) for anyone working on th
 | USB export (Engine library on a USB drive, written from Mixxx) | not yet: the database format is documented, the writer is not done |
 | Analysis files (`.DDJMEMO`) for tracks never seen by Engine | not yet; such tracks may load without waveform / beat grid |
 
-Two SC2900 have been used with it. Reports from SC3900 owners are very welcome.
+Developed and tested on the SC2900. Reports from SC3900 owners are very welcome.
 
 ## Requirements
 
@@ -101,6 +103,9 @@ The UI is in English, or Italian if your browser asks for it (`?lang=en` / `?lan
 ### Now playing and OBS
 
 <http://localhost:8477/nowplaying> shows both decks: cover, title, artist, album, BPM, key, and which one is on air.
+
+![Now playing page with both decks](docs/images/nowplaying-duo.png)
+
 For OBS, add a *Browser* source (1920×1080) with, for example:
 
 ```
@@ -116,6 +121,10 @@ http://localhost:8477/nowplaying?layout=live&bg=transparent&players=1,2
 | `players=1,2` | which players, in this order |
 | `scale=1.3` | zoom |
 | `meta=0`, `time=0` | hide BPM / key / genre, hide the play time |
+
+![The live layout as an OBS overlay](docs/images/nowplaying-obs.png)
+
+<sub>Screenshots use a made-up demo library: artists, tracks and artwork are fictional.</sub>
 
 ## Moving an Engine library to Mixxx
 
