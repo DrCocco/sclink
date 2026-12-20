@@ -1,6 +1,6 @@
 import sqlite3
 
-from denon_linux.mixxx.importer import ticks_to_samples
+from sclink.mixxx.importer import ticks_to_samples
 
 
 def test_ticks_to_samples():

@@ -1,7 +1,8 @@
-"""denon-linux: bridge between Linux and Denon DJ SC2900/SC3900 players."""
+"""sclink: Linux bridge for Denon DJ SC2900/SC3900 players (Engine 1.x): PC-Link server, Mixxx import, Engine library tools."""
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import re
 import sys
@@ -76,6 +77,16 @@ def cmd_dump(args) -> int:
     return 0
 
 
+def _itunes_skip(args) -> list[str]:
+    from .mixxx.importer import DEFAULT_ITUNES_SKIP
+
+    skip = list(DEFAULT_ITUNES_SKIP) + args.itunes_skip
+    cfg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sclink" / "itunes-skip.txt"
+    if cfg.is_file():
+        skip += [l.strip() for l in cfg.read_text().splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    return skip
+
+
 def cmd_import_mixxx(args) -> int:
     from .mixxx.importer import run_import
 
@@ -97,7 +108,7 @@ def cmd_import_mixxx(args) -> int:
         overwrite_cues=args.overwrite_cues,
         dry_run=args.dry_run,
         itunes_xml=Path(args.itunes).expanduser() if args.itunes else None,
-        itunes_skip=args.itunes_skip,
+        itunes_skip=_itunes_skip(args),
         import_bpm=not args.no_bpm,
     )
     print(
@@ -120,7 +131,8 @@ def cmd_pclink_serve(args) -> int:
     import asyncio
     import logging
 
-    from .pclink.server import PcLinkServer, default_state_dir
+    from .pclink.server import PcLinkServer
+    from .pclink.ufcb import default_state_dir
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
@@ -162,7 +174,7 @@ def cmd_pclink_status(args) -> int:
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="denon-linux", description=__doc__)
+    p = argparse.ArgumentParser(prog="sclink", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
 
     d = sub.add_parser("dump", help="dump an Engine 1.x library (USB drive or folder containing DENONDJ2)")
@@ -181,8 +193,10 @@ def main(argv=None) -> int:
     im.add_argument("--no-crates", action="store_true")
     im.add_argument("--overwrite-cues", action="store_true", help="replace cues already set in Mixxx")
     im.add_argument("--itunes", metavar="XML", help="also import playlists from this iTunes Music Library.xml")
-    im.add_argument("--itunes-skip", action="append", metavar="REGEX",
-                    help="skip iTunes playlists matching (repeatable; default: language courses, On-The-Go, ...)")
+    im.add_argument("--itunes-skip", action="append", default=[], metavar="REGEX",
+                    help="also skip iTunes playlists whose name matches (repeatable); the defaults skip On-The-Go, "
+                         "Purchased and unnamed playlists, and one regex per line is read from "
+                         "~/.config/sclink/itunes-skip.txt")
     im.add_argument("--no-bpm", action="store_true", help="do not write Engine BPM/beat grids")
     im.add_argument("--dry-run", action="store_true")
     im.set_defaults(func=cmd_import_mixxx)
@@ -203,7 +217,7 @@ def main(argv=None) -> int:
     ld.add_argument("--force", action="store_true", help="load even if the player is playing")
     ld.set_defaults(func=cmd_pclink_load)
     rl = plsub.add_parser("reload", help="reload library and browser code without stopping playback")
-    rl.set_defaults(func=lambda a: (print(__import__("denon_linux.pclink.server", fromlist=["x"]).send_control(
+    rl.set_defaults(func=lambda a: (print(__import__("sclink.pclink.server", fromlist=["x"]).send_control(
         {"cmd": "reload"})), 0)[1])
     st = plsub.add_parser("status", help="show linked players")
     st.set_defaults(func=cmd_pclink_status)

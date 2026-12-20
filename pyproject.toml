@@ -1,14 +1,24 @@
 [project]
-name = "denon-linux"
+name = "sclink"
 version = "0.1.0"
-description = "Bridge between Linux (Mixxx) and Denon DJ SC2900/SC3900 media players: Engine 1.x database, USB export and PC-Link"
+description = "Linux PC-Link server and Engine 1.x library tools for Denon DJ SC2900/SC3900 media players, with Mixxx"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+keywords = ["denon", "dj", "sc2900", "sc3900", "engine", "pc-link", "mixxx", "nfs"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio :: Players",
+]
 requires-python = ">=3.11"
 dependencies = [
     "mutagen>=1.48.1",
 ]
 
 [project.scripts]
-denon-linux = "denon_linux.cli:main"
+sclink = "sclink.cli:main"
 
 [dependency-groups]
 dev = [

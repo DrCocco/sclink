@@ -1,0 +1,158 @@
+# sclink
+
+**Keep your Denon DJ SC2900 / SC3900 media players alive on Linux.**
+
+The SC2900 and SC3900 were built around *Engine 1.x*, Denon's library software for macOS and Windows. Engine 1.5.2
+was the last release: it is a 32-bit application, so it no longer runs on current macOS, and nothing replaced it for
+these players. sclink is an independent reimplementation of the parts the players need, so that a Linux computer
+running [Mixxx](https://mixxx.org) can take Engine's place:
+
+- **PC-Link server.** The players link to your Linux computer over Ethernet, exactly as they did to Engine: browse
+  your Mixxx playlists, crates and folders with the knob, load and play tracks streamed from the computer.
+- **Browse from the computer.** A small web UI shows your Mixxx library: pick a playlist or filter by genre, BPM or
+  key, and the list appears on the player, where you scroll it with the knob. Drag a track onto a paused player to
+  load it.
+- **Now playing page.** Covers and track info of both decks, with OBS-friendly layouts for streaming.
+- **Engine library import.** Read an Engine 1.x library (the `DENONDJ2` folder on a USB drive or on the old computer)
+  and import its playlists, crates, BPM / beat grids, hot cues and play counts into Mixxx. Playlists from an iTunes
+  `Library.xml` can be merged in too.
+
+Everything was worked out by observing the players and Engine 1.5.2 (network captures, file formats, the program
+itself). The findings are written up in [`docs/`](docs) for anyone working on these players.
+
+## Status
+
+| Feature | State |
+|---|---|
+| PC-Link: link, browse (playlists, crates, folders), load, play | works with SC2900; SC3900 untested, expected to work |
+| Web UI: lists on the player, cursor, drag & drop load, covers | works |
+| Now playing / OBS overlay | works |
+| Import Engine 1.x library → Mixxx (playlists, crates, BPM grids, cues, play counts) | works |
+| iTunes playlists → Mixxx | works |
+| Shared hot list | protocol documented, the player keeps it to itself |
+| USB export (Engine library on a USB drive, written from Mixxx) | not yet: the database format is documented, the writer is not done |
+| Analysis files (`.DDJMEMO`) for tracks never seen by Engine | not yet; such tracks may load without waveform / beat grid |
+
+Two SC2900 have been used with it. Reports from SC3900 owners are very welcome.
+
+## Requirements
+
+- Linux with Python ≥ 3.11 and [uv](https://docs.astral.sh/uv/) (or pip).
+- Mixxx, with your music folder in its library.
+- A wired Ethernet port connected to the players (directly or through a switch).
+
+No root is needed: the server uses only unprivileged UDP ports.
+
+## Install
+
+```sh
+uv tool install git+https://github.com/OWNER/sclink
+sclink --help
+```
+
+From a clone: `uv sync && uv run sclink --help`.
+
+## Network setup
+
+The players use IPv4 link-local addresses (169.254.0.0/16) and find the computer by broadcast. Give the Ethernet port
+a link-local address, for example with NetworkManager (replace `eth0` with your interface):
+
+```sh
+nmcli connection add type ethernet ifname eth0 con-name sc-link ipv4.method link-local ipv6.method disabled ipv4.never-default yes
+nmcli connection up sc-link
+```
+
+If a firewall is active, allow incoming **UDP 17484, 17485, 2049 and 42039** on that interface.
+
+## PC-Link
+
+```sh
+sclink pclink serve --root ~/Music
+```
+
+On the player, choose the computer as the source. The player shows the Mixxx playlists and crates and the folders
+under `--root` (repeatable). The Mixxx database is read from `~/.mixxx/mixxxdb.sqlite`; changes you make in Mixxx
+show up after `sclink pclink reload`, which also reloads the server code without interrupting playback.
+
+`sclink pclink status` lists the linked players; `sclink pclink load --player 1 FILE` loads a file.
+
+To start the server at login, use the systemd user unit in [`contrib/sclink-pclink.service`](contrib/sclink-pclink.service).
+
+### Web UI
+
+Open <http://localhost:8477> while the server runs (localhost only; `--ui-port 0` turns it off).
+
+- Click a player card so that it shows **● list**: the list you choose on the left (playlist, crate, folder) and the
+  filters (search, genre, BPM range, key) are sent to that player. Scroll it with the knob; the current row is highlighted.
+- Click a row to move the player's cursor there; double-click or drag a row onto a player card to load the track.
+  A playing deck is never changed without asking.
+- ◀ ▶ on the cards put the players in the order they stand on your desk.
+
+The UI is in English, or Italian if your browser asks for it (`?lang=en` / `?lang=it` to force).
+
+### Now playing and OBS
+
+<http://localhost:8477/nowplaying> shows both decks: cover, title, artist, album, BPM, key, and which one is on air.
+For OBS, add a *Browser* source (1920×1080) with, for example:
+
+```
+http://localhost:8477/nowplaying?layout=live&bg=transparent&players=1,2
+```
+
+| Parameter | Meaning |
+|---|---|
+| `layout=duo` | both decks side by side (default) |
+| `layout=live` | lower third with the track on air only (the deck that started playing last) |
+| `layout=strip` | compact bar with both decks |
+| `bg=transparent` | transparent background |
+| `players=1,2` | which players, in this order |
+| `scale=1.3` | zoom |
+| `meta=0`, `time=0` | hide BPM / key / genre, hide the play time |
+
+## Moving an Engine library to Mixxx
+
+1. Copy your music to the Linux computer and let Mixxx scan it.
+2. Copy Engine's library folder: `DENONDJ2` from the USB drive, or `/Users/Shared/DENONDJ2` from the Mac Engine ran on.
+3. Close Mixxx, then preview and run the import:
+
+```sh
+sclink dump /path/to/DENONDJ2                    # what is in the Engine library
+sclink import-mixxx /path/to/DENONDJ2 --map /Users/me/Music=/home/me/Music --dry-run
+sclink import-mixxx /path/to/DENONDJ2 --map /Users/me/Music=/home/me/Music
+```
+
+`--map` rewrites the old path prefix; tracks that moved are still found by file name and size. A backup of the Mixxx
+database is made before writing. Add `--itunes "iTunes Music Library.xml"` to import iTunes playlists as well:
+playlists identical to an Engine one are skipped, same-name ones get an " (iTunes)" suffix, smart playlists and
+On-The-Go / Purchased lists are skipped. More names to skip go in `~/.config/sclink/itunes-skip.txt`
+([example](examples/itunes-skip.txt)).
+
+Engine's BPM and beat positions become Mixxx beat grids; tracks Mixxx has already analysed, or whose BPM you locked,
+are left alone. See [`docs/library-migration.md`](docs/library-migration.md) for pitfalls when moving a library off
+an old Mac (DRM files, Unicode file names, SMB).
+
+## Documentation
+
+- [`docs/playerlink.md`](docs/playerlink.md): PC-Link network protocol (FilSiNE portmap / mountd / NFSv2, UFCB commands, browsing, loading, hot list)
+- [`docs/egi-format.md`](docs/egi-format.md): Engine 1.x database (EGI)
+- [`docs/ddjmemo-format.md`](docs/ddjmemo-format.md): `.DDJMEMO` analysis sidecar files (cues, beat grid, artwork)
+- [`docs/findings.md`](docs/findings.md): notes on the Engine 1.5.2 program
+- [`docs/engine-installers.md`](docs/engine-installers.md): checksums of the Engine 1.5.2 installers that were studied
+
+## Development
+
+```sh
+uv sync
+uv run pytest
+```
+
+Tests that need real Engine libraries or captures look in `samples/` (git-ignored, never published) and are skipped
+when it is missing. Contributions, captures from other players and firmware versions, and bug reports are welcome.
+
+## Legal
+
+sclink is an independent project, not affiliated with or endorsed by Denon DJ, inMusic Brands or D&M Holdings.
+"Denon DJ", "Engine" and the product names are trademarks of their owners. No Denon software is included or
+redistributed; the formats and protocols were documented for interoperability with hardware the author owns.
+
+Licensed under the [GNU General Public License v3.0](LICENSE).

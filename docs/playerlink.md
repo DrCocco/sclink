@@ -3,7 +3,7 @@
 ## Network
 - Isolated switch, IPv4 link-local addresses (169.254.0.0/16, no DHCP).
 - Linux setup: NetworkManager profile `denon-lan` on the Ethernet port with `ipv4.method link-local`, `never-default`.
-- SC2900 seen at 169.254.97.112, MAC 00:05:cd:xx:xx:xx (00:05:cd = D&M Holdings).
+- SC2900 seen at 169.254.97.112, MAC prefix 00:05:cd (D&M Holdings).
 
 ## Services on the player (probed read-only on 2026-12-19)
 The FilSiNE portmapper listens on **UDP 17484 (0x444c)**, not on 111. PMAP DUMP:
@@ -67,7 +67,7 @@ The PC reply body echoes `00 02 00 <cmd>`, a length, then an inner header `01 00
 with an incrementing sequence byte. Payload fields are little-endian; the outer framing is big-endian.
 Tool: `tools/ufcb.py` (input: `tshark -T fields -e frame.number -e frame.time_relative -e ip.src -e udp.srcport -e udp.dstport -e udp.payload`).
 
-## Load-a-track flow (implemented in `denon_linux/pclink`, verified on 2026-12-19)
+## Load-a-track flow (implemented in `sclink/pclink`, verified on 2026-12-19)
 Both an mp3 and an m4a loaded and played from Linux, with hot cues and loop at the right place.
 
 How it works:
@@ -111,7 +111,7 @@ Details that matter, and that the captures alone did not show:
 
 ## Shared hot list (observed 2026-12-20)
 
-Format in `denon_linux/pclink/hotlist.py` (from Engine `PlayerLink::HotList`). Every ~4-5 minutes the player
+Format in `sclink/pclink/hotlist.py` (from Engine `PlayerLink::HotList`). Every ~4-5 minutes the player
 syncs, unprompted:
 
 1. `HotList 00` (write access) -> STATUS5 granted.

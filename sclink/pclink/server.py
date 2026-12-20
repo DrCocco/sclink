@@ -1,6 +1,6 @@
 """PC-Link server: lets SC2900/SC3900 players link to this computer and load tracks from it.
 
-Run `denon-linux pclink serve --root ~/Music`, then `denon-linux pclink load [--player N] FILE`.
+Run `sclink pclink serve --root ~/Music`, then `sclink pclink load [--player N] FILE`.
 """
 from __future__ import annotations
 
@@ -24,11 +24,9 @@ UI_PORT = 8477
 
 
 def control_socket_path() -> Path:
-    return Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "denon-linux-pclink.sock"
+    return Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "sclink-pclink.sock"
 
 
-def default_state_dir() -> Path:
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "denon-linux" / "DENONDJ2"
 
 
 def track_info(path: Path, mixxx_db: Path | None = None) -> TrackInfo:
@@ -240,7 +238,7 @@ class PcLinkServer:
 def send_control(req: dict, timeout: float = 3.0) -> dict:
     ctl = control_socket_path()
     s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-    local = ctl.with_name(f"denon-linux-client-{os.getpid()}.sock")
+    local = ctl.with_name(f"sclink-client-{os.getpid()}.sock")
     local.unlink(missing_ok=True)
     s.bind(str(local))
     try:

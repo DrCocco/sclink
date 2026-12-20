@@ -1,0 +1,6 @@
+# Copy to ~/.config/sclink/itunes-skip.txt: iTunes playlists that `sclink import-mixxx --itunes`
+# should skip, one regular expression per line, matched case-insensitively against the playlist name.
+# On-The-Go, Purchased and unnamed playlists are always skipped.
+^Audiobooks?\b
+^Language course\b
+^Kids\b

@@ -90,8 +90,12 @@ def response(status_type: int, payload: bytes, elm2: tuple[int, int] = (0, 8)) -
 
 
 def default_state_dir() -> Path:
+    """Where the shared hot list lives (~/.local/share/sclink/DENONDJ2)."""
     base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    return base / "denon-linux" / "DENONDJ2"
+    new, old = base / "sclink", base / "denon-linux"  # old name of the project
+    if old.is_dir() and not new.exists():
+        old.rename(new)
+    return new / "DENONDJ2"
 
 
 @dataclass

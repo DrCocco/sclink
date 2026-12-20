@@ -2,7 +2,7 @@
 
 Reverse-engineered from Engine 1.5.2. Sources: the Mac binary (static EGI with symbols: `_edt_fm_*`, `_edt_bt_*`,
 `_edt_mt_idx_*`, `_edt_vrow_*`) and a real USB Engine Target. All integers are little-endian.
-The implementation is `denon_linux/egi/reader.py`.
+The implementation is `sclink/egi/reader.py`.
 
 ## Files
 `DENONDJ2/egiWork/N.egi`. Every file starts with:
@@ -73,7 +73,7 @@ Other per-track masters: MSC_TITLE (string), MSC_MEMO (u32 state), MSC_ISFILE (u
 Browse (`*_TBL`), sort (`*_SRT`, `*_UNQ_SRT`) and search (`KEY_SCH`) indexes are derived data. A writer must rebuild them.
 
 ## List files (.dpl / crate.dcl)
-`u32 count, u32 ids[count], u32 crc`, with crc = CRC-32/MPEG-2 over the preceding bytes. See `denon_linux/egi/listfile.py`.
+`u32 count, u32 ids[count], u32 crc`, with crc = CRC-32/MPEG-2 over the preceding bytes. See `sclink/egi/listfile.py`.
 
 ## Not yet known
 - Where cue points, loops and beat grid live. Engine's TagManager and SeratoPerformanceData suggest they are written into the audio file tags.

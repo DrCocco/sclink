@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from denon_linux.egi.library import Library
-from denon_linux.egi.reader import _decode_date, decode_utf16z
+from sclink.egi.library import Library
+from sclink.egi.reader import _decode_date, decode_utf16z
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples" / "usb-target"
 needs_samples = pytest.mark.skipif(not (SAMPLES / "DENONDJ2").exists(), reason="reference samples not available")

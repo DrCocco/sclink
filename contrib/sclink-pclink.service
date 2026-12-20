@@ -1,0 +1,17 @@
+# systemd user service for the sclink PC-Link server.
+# Install:  cp contrib/sclink-pclink.service ~/.config/systemd/user/
+#           (edit --root below), then: systemctl --user daemon-reload && systemctl --user enable --now sclink-pclink
+# Logs:     journalctl --user -u sclink-pclink -f
+# Reload library/browser code without stopping playback:  sclink pclink reload
+[Unit]
+Description=sclink PC-Link server for Denon DJ SC2900/SC3900 players
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/sclink pclink serve --root %h/Music
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

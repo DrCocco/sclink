@@ -1,6 +1,6 @@
 """Web UI of the PC-Link server: choose and filter the track list on the computer, scroll it with the knob.
 
-Served on 127.0.0.1 by PcLinkServer; this module is reloaded by `denon-linux pclink reload`.
+Served on 127.0.0.1 by PcLinkServer; this module is reloaded by `sclink pclink reload`.
 API (JSON):
   GET  /api/library          tracks (Mixxx, under the shared roots), playlists, crates, roots
   GET  /api/players          linked players: state, loaded title, list shown, cursor
@@ -21,7 +21,7 @@ from pathlib import Path
 
 log = logging.getLogger("pclink.webui")
 
-STATE_NAMES = {1: "play", 2: "pausa", 3: "cue"}
+STATE_NAMES = {1: "play", 2: "pause", 3: "cue"}
 FOLDER_IMAGES = ("cover", "folder", "front", "album", "artwork")
 _cover_cache: OrderedDict[str, tuple[str, bytes] | None] = OrderedDict()
 
@@ -248,15 +248,49 @@ def _handle(srv, method: str, path: str, query: dict, body: bytes):
     return _err("not found", 404)
 
 
+I18N_JS = r"""
+// i18n: English in the code, Italian when the browser asks for it (or ?lang=it)
+const LANG = (new URLSearchParams(location.search).get("lang") || navigator.language || "en").slice(0, 2);
+const IT = {
+  "Now playing page (also for OBS)": "Pagina now playing (anche per OBS)", "no player linked": "nessun lettore collegato",
+  "Search title, artist, album…": "Cerca titolo, artista, album…", "All genres": "Tutti i generi", "from": "da", "to": "a",
+  "All keys": "Tutte le key", "Clear": "Azzera", "Re-read the Mixxx database": "Rilegge il database di Mixxx",
+  "Title": "Titolo", "Artist": "Artista", "Genre": "Genere", "Time": "Durata", "Played": "Suonata",
+  "All tracks": "Tutte le tracce", "Library": "Libreria", "none": "nessuna", "Folders": "Cartelle",
+  "{n} tracks": "{n} tracce", "Mixxx library re-read": "Libreria di Mixxx riletta",
+  "player {n} selection": "selezione lettore {n}", "loaded on player {n}": "caricata sul lettore {n}",
+  "Showing the first {a} of {b}: filter to narrow down (the player gets them all).":
+    "Mostrate le prime {a} di {b}: usa i filtri per restringere (sul lettore ci sono tutte).",
+  "No tracks.": "Nessuna traccia.",
+  "No player active: click a player at the top to send it the list":
+    "Nessun lettore attivo: clicca su un lettore in alto per mandargli la lista",
+  "\"{t}\" → player {n}": "\"{t}\" → lettore {n}", "Player {n} is playing": "Il lettore {n} sta suonando",
+  "Load anyway": "Carica comunque", "error": "errore", "Choose a player at the top first": "Scegli prima un lettore in alto",
+  "follows this list · {i}/{n}": "segue questa lista · {i}/{n}", "PC list": "lista PC", "on the player": "dal lettore",
+  "Click: the list chosen here goes to this player · drop a track here to load it":
+    "Clic: la lista scelta qui va su questo lettore · trascina qui una traccia per caricarla",
+  "Move left": "Sposta a sinistra", "Move right": "Sposta a destra", "pause": "pausa", "unlinked": "scollegato",
+  "list": "lista", "no player receives the list: click a player to turn on “● list”":
+    "nessun lettore riceve la lista: clicca su un lettore per attivare “● lista”",
+  "Waiting for players…": "In attesa dei lettori…",
+};
+const L = (s, v = {}) => ((LANG === "it" && IT[s]) || s).replace(/\{(\w+)\}/g, (_, k) => v[k]);
+document.documentElement.lang = LANG === "it" ? "it" : "en";
+for (const el of document.querySelectorAll("[data-l]")) el.textContent = L(el.dataset.l);
+for (const el of document.querySelectorAll("[data-lp]")) el.placeholder = L(el.dataset.lp);
+for (const el of document.querySelectorAll("[data-lt]")) el.title = L(el.dataset.lt);
+for (const el of document.querySelectorAll("option[value='']")) el.textContent = L(el.textContent);
+"""
+
 NO_COVER = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#22262b"/>
 <circle cx="20" cy="20" r="11" fill="none" stroke="#3a4047" stroke-width="2"/><circle cx="20" cy="20" r="2.5" fill="#3a4047"/></svg>"""
 
 PAGE = r"""<!DOCTYPE html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>denon-linux · PC-Link</title>
+<title>sclink · PC-Link</title>
 <style>
 :root {
   --bg: #121417; --panel: #1a1d21; --panel2: #22262b; --line: #2e3339; --text: #e6e8eb; --dim: #8b929a;
@@ -346,19 +380,19 @@ tbody tr[draggable] { cursor: grab; }
 </head>
 <body>
 <header>
-  <h1>denon-linux <span>PC-Link</span> <a class="np" href="/nowplaying" target="_blank" title="Pagina now playing (anche per OBS)">▶ now playing</a></h1>
-  <div id="players"><span class="noplayer">nessun lettore collegato</span></div>
+  <h1>sclink <span>PC-Link</span> <a class="np" href="/nowplaying" target="_blank" data-lt="Now playing page (also for OBS)">▶ now playing</a></h1>
+  <div id="players"><span class="noplayer" data-l="no player linked">no player linked</span></div>
 </header>
 <aside><div id="sources"></div>
   <div id="preview"><img id="pvImg" alt=""><div class="t" id="pvTitle"></div><div class="a" id="pvSub"></div></div></aside>
 <div id="filters">
-  <input type="search" id="q" placeholder="Cerca titolo, artista, album…" autocomplete="off">
-  <select id="genre"><option value="">Tutti i generi</option></select>
-  <label>BPM <input class="bpm" id="bpmMin" type="number" min="0" placeholder="da"> –
-    <input class="bpm" id="bpmMax" type="number" min="0" placeholder="a"></label>
-  <select id="key"><option value="">Tutte le key</option></select>
-  <button id="reset">Azzera</button>
-  <button id="reloadLib" title="Rilegge il database di Mixxx">↻ Mixxx</button>
+  <input type="search" id="q" data-lp="Search title, artist, album…" autocomplete="off">
+  <select id="genre"><option value="">All genres</option></select>
+  <label>BPM <input class="bpm" id="bpmMin" type="number" min="0" data-lp="from"> –
+    <input class="bpm" id="bpmMax" type="number" min="0" data-lp="to"></label>
+  <select id="key"><option value="">All keys</option></select>
+  <button id="reset" data-l="Clear">Clear</button>
+  <button id="reloadLib" data-lt="Re-read the Mixxx database">↻ Mixxx</button>
   <span id="count"></span>
 </div>
 <main><table>
@@ -367,16 +401,17 @@ tbody tr[draggable] { cursor: grab; }
 </table><div id="hint" class="hint"></div></main>
 <div id="toast"><span id="toastMsg"></span><button id="toastBtn" style="display:none"></button></div>
 <script>
+/*I18N*/
 const COLORS = ["--p1", "--p2", "--p3", "--p4"];
 const pcolor = n => `var(${COLORS[(n - 1) % 4]})`;
 const COLS = [
   {k: "marks", t: "", cls: "marks", nosort: true}, {k: "cover", t: "", cls: "cover", nosort: true},
-  {k: "title", t: "Titolo", cls: "title"}, {k: "artist", t: "Artista"}, {k: "album", t: "Album"},
-  {k: "genre", t: "Genere"}, {k: "bpm", t: "BPM", cls: "num"}, {k: "key", t: "Key"},
-  {k: "duration", t: "Durata", cls: "num"}, {k: "played", t: "Suonata", cls: "num"},
+  {k: "title", t: L("Title"), cls: "title"}, {k: "artist", t: L("Artist")}, {k: "album", t: "Album"},
+  {k: "genre", t: L("Genre")}, {k: "bpm", t: "BPM", cls: "num"}, {k: "key", t: "Key"},
+  {k: "duration", t: L("Time"), cls: "num"}, {k: "played", t: L("Played"), cls: "num"},
 ];
 let LIB = null, byId = new Map(), view = [], players = [], targets = new Set(JSON.parse(localStorage.targets || "[]"));
-let src = {kind: "all", id: null, name: "Tutte le tracce"};
+let src = {kind: "all", id: null, name: L("All tracks")};
 let sort = JSON.parse(localStorage.sort || '{"k": null, "dir": 1}');
 let openDirs = new Set(JSON.parse(localStorage.openDirs || "[]"));
 const $ = id => document.getElementById(id);
@@ -426,12 +461,12 @@ function renderSources() {
   const item = (kind, id, name, n, extra = "") =>
     `<div class="src${src.kind === kind && src.id === id ? " sel" : ""}" data-kind="${kind}" data-id="${esc(id)}"
           data-name="${esc(name)}">${extra}<span>${esc(name)}</span><span class="n">${n}</span></div>`;
-  let h = `<h2>Libreria</h2>` + item("all", null, "Tutte le tracce", LIB.tracks.length);
+  let h = `<h2>${L("Library")}</h2>` + item("all", null, L("All tracks"), LIB.tracks.length);
   h += `<h2>Playlist</h2>` + (LIB.playlists.map(p => item("playlist", p.id, p.name, p.tracks.length)).join("") ||
-       `<div class="hint">nessuna</div>`);
+       `<div class="hint">${L("none")}</div>`);
   h += `<h2>Crate</h2>` + (LIB.crates.map(c => item("crate", c.id, c.name, c.tracks.length)).join("") ||
-       `<div class="hint">nessuna</div>`);
-  h += `<h2>Cartelle</h2>`;
+       `<div class="hint">${L("none")}</div>`);
+  h += `<h2>${L("Folders")}</h2>`;
   const walk = (node, depth) => {
     for (const d of [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
       const open = openDirs.has(d.path), has = d.dirs.size > 0;
@@ -499,10 +534,10 @@ function sorted(list) {
 let pushTimer = null, lastPushed = "";
 function refresh(push) {
   const base = sourceTracks().filter(Boolean);
-  fillSelect($("genre"), counts(base, "genre"), "Tutti i generi");
-  fillSelect($("key"), counts(base, "key"), "Tutte le key");
+  fillSelect($("genre"), counts(base, "genre"), L("All genres"));
+  fillSelect($("key"), counts(base, "key"), L("All keys"));
   view = sorted(applyFilters(base));
-  $("count").textContent = `${view.length} tracce`;
+  $("count").textContent = L("{n} tracks", {n: view.length});
   renderHead(); renderRows();
   if (push) schedulePush();
 }
@@ -533,7 +568,7 @@ async function pushView() {
 for (const id of ["q", "genre", "key", "bpmMin", "bpmMax"])
   $(id).addEventListener("input", () => refresh(true));
 $("reset").onclick = () => { for (const id of ["q", "genre", "key", "bpmMin", "bpmMax"]) $(id).value = ""; refresh(true); };
-$("reloadLib").onclick = async () => { await api("/api/reload-library", {}); await loadLibrary(); toast("Libreria di Mixxx riletta"); };
+$("reloadLib").onclick = async () => { await api("/api/reload-library", {}); await loadLibrary(); toast(L("Mixxx library re-read")); };
 
 // ---- table --------------------------------------------------------------
 function renderHead() {
@@ -561,8 +596,8 @@ function renderRows() {
   const LIMIT = 3000;
   const rows = view.slice(0, LIMIT).map((t, i) => {
     const c = cur.get(i), l = loaded.get(t.path);
-    const marks = (c || []).map(n => `<span class="mark" style="background:${pcolor(n)}" title="selezione lettore ${n}">${n}</span>`).join("")
-      + (l ? `<span title="caricata sul lettore ${l.join(", ")}">▶</span>` : "");
+    const marks = (c || []).map(n => `<span class="mark" style="background:${pcolor(n)}" title="${L("player {n} selection", {n})}">${n}</span>`).join("")
+      + (l ? `<span title="${L("loaded on player {n}", {n: l.join(", ")})}">▶</span>` : "");
     const style = c ? ` style="--pc:${pcolor(c[0])}"` : "";
     return `<tr data-i="${i}" draggable="true" class="${c ? "cursor" : ""}${l ? " loaded" : ""}"${style}>` + COLS.map(col => {
       if (col.k === "cover") return `<td class="cover"><img loading="lazy" src="${coverUrl(t.path)}" alt=""></td>`;
@@ -572,14 +607,14 @@ function renderRows() {
     }).join("") + "</tr>";
   });
   $("rows").innerHTML = rows.join("");
-  $("hint").textContent = view.length > LIMIT ? `Mostrate le prime ${LIMIT} di ${view.length}: usa i filtri per restringere (sul lettore ci sono tutte).`
-    : (!view.length ? "Nessuna traccia." : "");
+  $("hint").textContent = view.length > LIMIT ? L("Showing the first {a} of {b}: filter to narrow down (the player gets them all).", {a: LIMIT, b: view.length})
+    : (!view.length ? L("No tracks.") : "");
 }
 
 $("rows").addEventListener("click", e => {
   const tr = e.target.closest("tr"); if (!tr) return;
   const i = Number(tr.dataset.i);
-  if (players.length && !players.some(p => targets.has(p.player))) toast("Nessun lettore attivo: clicca su un lettore in alto per mandargli la lista");
+  if (players.length && !players.some(p => targets.has(p.player))) toast(L("No player active: click a player at the top to send it the list"));
   for (const p of players.filter(p => targets.has(p.player) && playerOnView(p))) api("/api/cursor", {player: p.player, index: i});
   setTimeout(pollPlayers, 100);
 });
@@ -615,10 +650,10 @@ document.addEventListener("dragend", () => {
 
 async function loadOn(p, t) {
   const r = await api("/api/load", {player: p.player, path: t.path});
-  if (r.ok) toast(`"${t.title}" → lettore ${p.player}`);
-  else if (r.playing) toast(`Il lettore ${p.player} sta suonando`, "Carica comunque", async () => {
-    await api("/api/load", {player: p.player, path: t.path, force: true}); toast(`"${t.title}" → lettore ${p.player}`); });
-  else toast(r.error || "errore");
+  if (r.ok) toast(L("\"{t}\" → player {n}", {t: t.title, n: p.player}));
+  else if (r.playing) toast(L("Player {n} is playing", {n: p.player}), L("Load anyway"), async () => {
+    await api("/api/load", {player: p.player, path: t.path, force: true}); toast(L("\"{t}\" → player {n}", {t: t.title, n: p.player})); });
+  else toast(r.error || L("error"));
   setTimeout(pollPlayers, 300);
 }
 
@@ -626,32 +661,32 @@ $("rows").addEventListener("dblclick", async e => {
   const tr = e.target.closest("tr"); if (!tr) return;
   const t = view[Number(tr.dataset.i)];
   const tg = players.filter(p => targets.has(p.player));
-  if (!tg.length) return toast("Scegli prima un lettore in alto");
+  if (!tg.length) return toast(L("Choose a player at the top first"));
   for (const p of tg) await loadOn(p, t);
 });
 
 // ---- players ------------------------------------------------------------
 function renderPlayers() {
   const el = $("players");
-  if (!players.length) { el.innerHTML = `<span class="noplayer">nessun lettore collegato</span>`; return; }
+  if (!players.length) { el.innerHTML = `<span class="noplayer">${L("no player linked")}</span>`; return; }
   const pos = n => { const i = order.indexOf(n); return i < 0 ? 100 + n : i; };
   const list = [...players].sort((a, b) => pos(a.player) - pos(b.player));
   el.innerHTML = list.map(p => {
     const b = p.browser, mine = playerOnView(p);
-    const where = b ? (mine ? `segue questa lista · ${b.index + 1}/${b.count}` :
-                      (b.source ? `${b.pinned ? "lista PC" : "dal lettore"}: ${b.source}` : "")) : "";
+    const where = b ? (mine ? L("follows this list · {i}/{n}", {i: b.index + 1, n: b.count}) :
+                      (b.source ? `${b.pinned ? L("PC list") : L("on the player")}: ${b.source}` : "")) : "";
     return `<div class="player${targets.has(p.player) ? " target" : ""}" data-p="${p.player}" style="--pc:${pcolor(p.player)}"
-              title="Clic: la lista scelta qui va su questo lettore · trascina qui una traccia per caricarla">
-      <div class="move"><button data-move="-1" title="Sposta a sinistra">◀</button>
-        <button data-move="1" title="Sposta a destra">▶</button></div>
+              title="${L("Click: the list chosen here goes to this player · drop a track here to load it")}">
+      <div class="move"><button data-move="-1" title="${L("Move left")}">◀</button>
+        <button data-move="1" title="${L("Move right")}">▶</button></div>
       <div class="num">${p.player}</div>
       <img class="cover" src="${p.loaded ? coverUrl(p.loaded) : "data:,"}" alt="" ${p.loaded ? "" : 'style="visibility:hidden"'}>
-      <div class="info"><span class="state ${p.state_name}">${p.state_name}${p.linked ? "" : " · scollegato"}</span>
+      <div class="info"><span class="state ${p.state_name}">${L(p.state_name)}${p.linked ? "" : " · " + L("unlinked")}</span>
         <span class="title">${esc(p.title || "—")}</span>
         <span class="state">${esc(where)}</span></div>
-      <span class="send">${targets.has(p.player) ? "● lista" : "○"}</span></div>`;
+      <span class="send">${targets.has(p.player) ? "● " + L("list") : "○"}</span></div>`;
   }).join("") + (players.some(p => targets.has(p.player)) ? "" :
-    `<span class="notarget">⚠ nessun lettore riceve la lista: clicca su un lettore per attivare “● lista”</span>`);
+    `<span class="notarget">⚠ ${L("no player receives the list: click a player to turn on “● list”")}</span>`);
 }
 function movePlayer(n, d) {
   const cur = [...document.querySelectorAll("#players .player")].map(el => Number(el.dataset.p));
@@ -720,7 +755,7 @@ setInterval(pollPlayers, 700);
 """
 
 NOWPLAYING = r"""<!DOCTYPE html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -811,8 +846,9 @@ body.strip .pill { font-size: 10px; padding: 2px 7px; }
 </head>
 <body>
 <div id="stage"></div>
-<div class="empty" id="empty">In attesa dei lettori…</div>
+<div class="empty" id="empty" data-l="Waiting for players…">Waiting for players…</div>
 <script>
+/*I18N*/
 const Q = new URLSearchParams(location.search);
 const layout = ["duo", "live", "strip"].includes(Q.get("layout")) ? Q.get("layout") : "duo";
 document.body.classList.add(layout);
@@ -822,7 +858,7 @@ if (Q.get("time") === "0") document.body.classList.add("notime");
 if (Q.get("scale")) document.body.style.setProperty("--scale", Q.get("scale"));
 const only = Q.get("players") ? Q.get("players").split(",").map(Number) : null;
 const COLORS = ["--p1", "--p2", "--p3", "--p4"];
-const STATE = {play: "on air", pausa: "pausa", cue: "cue", stop: "stop"};
+const STATE = {play: "on air", pause: L("pause"), cue: "cue", stop: "stop"};
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const cover = p => "/api/cover?path=" + encodeURIComponent(p);
@@ -901,3 +937,6 @@ setInterval(poll, 1000);
 </body>
 </html>
 """
+
+PAGE = PAGE.replace("/*I18N*/", I18N_JS)
+NOWPLAYING = NOWPLAYING.replace("/*I18N*/", I18N_JS)

@@ -51,7 +51,7 @@ DENONDJ2/
   DDJ_MUSIC/<Artist>/...   audio copied by Engine
 ```
 - **List files (.dpl/.dcl) are decoded**: `u32 count, u32 track_id[count], u32 crc` (LE), where crc = CRC-32/MPEG-2 over the preceding bytes.
-  Implemented in `denon_linux/egi/listfile.py`; round-trip is byte-identical on all samples.
+  Implemented in `sclink/egi/listfile.py`; round-trip is byte-identical on all samples.
 - `.egi` files start with magic `35 35`, then u16 file number, u16 2, u16 1. Strings are UTF-16. Index names are visible, e.g. `PTH_MST_sysmt`,
   `ART_MST_sysmt`, `LBL_MST_…`, `FNM_MST_…`, `MSK_MST_…`, `CMM_MST_…`, `ALB_MST_…`, `GNR_MST_…`. One file holds reversed strings, probably the n-gram search index.
 - Schema (from `EgiAppli::createMm*Index`): MASTER (M-tree: MUSIC, MUSIC_TITLE, MUSIC_MEMO, MUSIC_ISFILE, GENRE, ARTIST, ALBUM, PATH,

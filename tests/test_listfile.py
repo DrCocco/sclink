@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from denon_linux.egi.listfile import ListFile, ListFileError, crc32_mpeg2
+from sclink.egi.listfile import ListFile, ListFileError, crc32_mpeg2
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples" / "usb-target" / "DENONDJ2"
 

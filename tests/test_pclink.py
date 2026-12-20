@@ -1,9 +1,9 @@
 import struct
 from pathlib import Path
 
-from denon_linux.pclink.nfs import FileSystem, RpcServices
-from denon_linux.pclink.rpc import Call, putf16
-from denon_linux.pclink.ufcb import TrackInfo, UfcbServer, response, status1, status2
+from sclink.pclink.nfs import FileSystem, RpcServices
+from sclink.pclink.rpc import Call, putf16
+from sclink.pclink.ufcb import TrackInfo, UfcbServer, response, status1, status2
 
 
 def test_status_reply_matches_engine():
@@ -68,7 +68,7 @@ def test_no_load_while_playing():
 
 
 def test_hotlist_roundtrip(tmp_path):
-    from denon_linux.pclink import hotlist
+    from sclink.pclink import hotlist
 
     hotlist.write(tmp_path, [])
     assert (tmp_path / "SHRHTHDR.dat").read_bytes() == b"\x00" * 8
@@ -87,7 +87,7 @@ def test_hotlist_roundtrip(tmp_path):
 
 
 def test_hotlist_write_access(tmp_path):
-    from denon_linux.pclink.ufcb import UfcbServer
+    from sclink.pclink.ufcb import UfcbServer
 
     srv = UfcbServer(hotlist_dir=tmp_path)
 
@@ -105,8 +105,8 @@ def test_hotlist_write_access(tmp_path):
 def test_webui_view_and_load(tmp_path):
     import json as _json
 
-    from denon_linux.pclink import webui
-    from denon_linux.pclink.browser import Browser
+    from sclink.pclink import webui
+    from sclink.pclink.browser import Browser
 
     class Lib:
         roots = [tmp_path]

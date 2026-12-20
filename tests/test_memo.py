@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from denon_linux.egi.memo import Memo, ms_to_ticks, ticks_to_frames, ticks_to_ms
+from sclink.egi.memo import Memo, ms_to_ticks, ticks_to_frames, ticks_to_ms
 
 S = Path(__file__).resolve().parent.parent / "samples" / "ddjmemo" / "sister-nancy"
 

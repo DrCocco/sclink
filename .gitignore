@@ -1,11 +1,10 @@
-# Extracted proprietary binaries (the original installers live in vendor/)
+# Proprietary binaries (Engine installers and anything extracted from them) never go in the repo
 *.dmg
 *.exe
 *.msi
 *.cab
 extracted/
 *.zip
-!vendor/**/*.zip
 # Personal reference data (libraries, pcaps, USB snapshots)
 samples/
 *.pcap
@@ -26,3 +25,4 @@ __pycache__/
 # Ghidra
 *.gpr
 *.rep/
+vendor/

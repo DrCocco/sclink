@@ -31,8 +31,10 @@ HOTCUE_COLORS = [0xC50A08, 0x32BE44, 0x0044FF, 0xF8D200, 0x42D4F4, 0xAF00CC, 0xF
 LOOP_COLOR = 0x00FF00
 LOOP_SLOT = 8  # Engine has a single loop; store it as the 9th hot cue
 ITUNES_SUFFIX = " (iTunes)"
-# iTunes playlists that are not DJ material (user decision); matched case-insensitively against the name
-DEFAULT_ITUNES_SKIP = [r"^Acquistato da ", r"^On-The-Go\b", r"^Playlist( \d+)?$"]
+# iTunes playlists that are never DJ material: iPod On-The-Go lists, "Purchased" lists (English and Italian),
+# unnamed playlists. Matched case-insensitively against the name; extend with --itunes-skip or
+# ~/.config/sclink/itunes-skip.txt.
+DEFAULT_ITUNES_SKIP = [r"^On-The-Go\b", r"^Purchased( on |$)", r"^Acquistato da ", r"^(untitled )?playlist( \d+)?$"]
 SMB_ILLEGAL = re.compile(r'[?"*:<>|\\]')
 
 

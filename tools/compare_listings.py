@@ -2,7 +2,7 @@
 
 Usage: compare_listings.py DIR MAC_MUSIC_PREFIX
   DIR holds mac.tsv and server.tsv (lines: size \t mtime \t ./relative/path, from `find | stat` or os.walk)
-  and dump.json (`denon-linux dump --format json`). MAC_MUSIC_PREFIX is the folder the listings start from
+  and dump.json (`sclink dump --format json`). MAC_MUSIC_PREFIX is the folder the listings start from
   as Engine saw it, e.g. /Users/<name>/Music/. Names are compared NFC-normalised (macOS writes NFD).
 Writes one file per category into DIR."""
 import collections

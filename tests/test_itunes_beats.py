@@ -1,10 +1,10 @@
 import plistlib
 import sqlite3
 
-from denon_linux.egi.memo import Memo
-from denon_linux.itunes import ITunesLibrary
-from denon_linux.mixxx.beats import decode_beatgrid, encode_beatgrid, engine_grid
-from denon_linux.mixxx.importer import PathResolver
+from sclink.egi.memo import Memo
+from sclink.itunes import ITunesLibrary
+from sclink.mixxx.beats import decode_beatgrid, encode_beatgrid, engine_grid
+from sclink.mixxx.importer import PathResolver
 
 
 def test_beatgrid_matches_mixxx_blob():
