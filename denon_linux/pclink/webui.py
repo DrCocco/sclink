@@ -8,6 +8,7 @@ API (JSON):
   POST /api/cursor           {player, index}                            move the player's selection
   POST /api/load             {player, path, force}                      load a track
   POST /api/reload-library   re-read the Mixxx database
+  GET  /nowplaying           "now playing" overlay of the players (OBS browser source; ?bg=transparent, ?layout=)
   GET  /api/cover?path=...   cover art: embedded in the file, else Engine's .DDJMEMO artwork, else cover.jpg
 """
 from __future__ import annotations
@@ -121,12 +122,62 @@ def library_json(srv) -> dict:
     return {"tracks": tracks, "playlists": playlists, "crates": crates, "roots": [str(r) for r in lib.roots]}
 
 
+_extra_cache: OrderedDict[str, dict] = OrderedDict()
+_onair: dict[int, dict] = {}  # player -> {path, since, played, last}
+
+
+def _track_extra(srv, path: str) -> dict:
+    """key / year / duration of a track from the Mixxx database (cached)."""
+    if path in _extra_cache:
+        return _extra_cache[path]
+    extra = {"key": "", "year": "", "duration": 0}
+    db = srv.library.db
+    if db.exists():
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            r = con.execute("SELECT l.key, l.year, l.duration FROM library l JOIN track_locations t"
+                            " ON l.location = t.id WHERE t.location = ?", (path,)).fetchone()
+            if r:
+                extra = {"key": r[0] or "", "year": r[1] or "", "duration": round(r[2] or 0)}
+        except sqlite3.Error:
+            pass
+        finally:
+            con.close()
+    _extra_cache[path] = extra
+    if len(_extra_cache) > 200:
+        _extra_cache.popitem(last=False)
+    return extra
+
+
+def _play_clock(s, now: float) -> dict:
+    """Seconds this track has been playing (play state only) and when it last started playing."""
+    path = s.current.path if s.current else None
+    c = _onair.get(s.player_no)
+    if c is None or c["path"] != path:
+        c = _onair[s.player_no] = {"path": path, "started": 0.0, "played": 0.0, "last": now, "was": False}
+    playing = s.play_state == 1 and path is not None
+    if playing and c["was"]:
+        c["played"] += min(now - c["last"], 5.0)
+    if playing and not c["was"]:
+        c["started"] = now
+    c["was"], c["last"] = playing, now
+    return {"played": round(c["played"]), "started": c["started"]}
+
+
 def players_json(srv) -> list[dict]:
+    import time
+
+    now = time.time()
     out = []
     for s in sorted(srv.ufcb.players.values(), key=lambda s: s.player_no):
+        track = None
+        if s.current:
+            t = s.current
+            track = {"title": t.title or s.title, "artist": t.artist, "album": t.album, "genre": t.genre,
+                     "bpm": t.bpm, **_track_extra(srv, t.path)}
         out.append({"player": s.player_no, "ip": s.ip, "linked": s.linked, "state": s.play_state,
                     "state_name": STATE_NAMES.get(s.play_state, "stop"), "title": s.title,
-                    "loaded": s.current.path if s.current else None,
+                    "loaded": s.current.path if s.current else None, "track": track, **_play_clock(s, now),
                     "browser": s.browser.state() if s.browser is not None else None})
     return out
 
@@ -147,6 +198,8 @@ def handle(srv, method: str, path: str, query: dict, body: bytes):
 def _handle(srv, method: str, path: str, query: dict, body: bytes):
     if method == "GET" and path in ("/", "/index.html"):
         return 200, "text/html; charset=utf-8", PAGE.encode()
+    if method == "GET" and path in ("/nowplaying", "/nowplaying.html"):
+        return 200, "text/html; charset=utf-8", NOWPLAYING.encode()
     if method == "GET" and path == "/api/library":
         return _json(library_json(srv))
     if method == "GET" and path == "/api/players":
@@ -217,6 +270,9 @@ header { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; pad
          background: var(--panel); border-bottom: 1px solid var(--line); }
 header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .02em; }
 header h1 span { color: var(--dim); font-weight: 400; }
+header h1 a.np { color: var(--dim); font-weight: 400; font-size: 12px; text-decoration: none; margin-left: 8px;
+                 border: 1px solid var(--line); border-radius: 10px; padding: 1px 8px; }
+header h1 a.np:hover { color: var(--text); border-color: var(--dim); }
 #players { display: flex; gap: 10px; margin-left: auto; }
 .player { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
           background: var(--panel2); border: 1px solid var(--line); min-width: 240px; user-select: none; }
@@ -290,7 +346,7 @@ tbody tr[draggable] { cursor: grab; }
 </head>
 <body>
 <header>
-  <h1>denon-linux <span>PC-Link</span></h1>
+  <h1>denon-linux <span>PC-Link</span> <a class="np" href="/nowplaying" target="_blank" title="Pagina now playing (anche per OBS)">▶ now playing</a></h1>
   <div id="players"><span class="noplayer">nessun lettore collegato</span></div>
 </header>
 <aside><div id="sources"></div>
@@ -658,6 +714,189 @@ async function loadLibrary() {
 
 loadLibrary().then(pollPlayers);
 setInterval(pollPlayers, 700);
+</script>
+</body>
+</html>
+"""
+
+NOWPLAYING = r"""<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Now playing · PC-Link</title>
+<style>
+/* Parameters (query string):
+     layout=duo      both players side by side (default)
+     layout=live     lower third with the track on air only
+     layout=strip    compact bar with both players
+     bg=transparent  for OBS browser sources (default: dark)
+     players=1,2     which players, in this order (default: the order chosen in the main page)
+     scale=1.25      zoom
+     meta=0          hide BPM / key / genre;  time=0  hide the play time                                     */
+:root {
+  --p1: #4fa3ff; --p2: #ff6b8a; --p3: #6ad48a; --p4: #c58cff; --onair: #ff3b3b;
+  --text: #f4f5f7; --dim: rgba(244, 245, 247, .62); --card: rgba(16, 18, 22, .78);
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: #0c0d10; color: var(--text); overflow: hidden; zoom: var(--scale, 1); }
+body.transparent { background: transparent; }
+.empty { position: fixed; inset: 0; display: grid; place-items: center; color: var(--dim); font-size: 18px; }
+body.transparent .empty { display: none; }
+
+/* ---------- card (duo) ---------- */
+#stage { height: 100%; display: flex; gap: 2.2vw; padding: 3vw; align-items: center; justify-content: center; }
+.card { position: relative; flex: 1 1 0; max-width: 820px; min-width: 0; border-radius: 22px; overflow: hidden;
+        background: var(--card); box-shadow: 0 18px 50px rgba(0, 0, 0, .45);
+        display: grid; grid-template-columns: minmax(120px, 36%) 1fr; gap: 26px; padding: 24px;
+        transition: opacity .6s, filter .6s, transform .6s; border: 1px solid rgba(255, 255, 255, .07); }
+.card .bgart { position: absolute; inset: -40px; background-size: cover; background-position: center;
+               filter: blur(38px) saturate(1.4) brightness(.45); opacity: .9; z-index: 0; transition: background-image .8s; }
+.card > :not(.bgart) { position: relative; z-index: 1; }
+.card.idle { opacity: .5; filter: saturate(.3); transform: scale(.97); }
+.cover { width: 100%; aspect-ratio: 1; border-radius: 14px; object-fit: cover; background: #22262b;
+         box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+.info { display: flex; flex-direction: column; justify-content: center; min-width: 0; gap: 8px; }
+.top { display: flex; align-items: center; gap: 10px; }
+.deck { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 800;
+        background: var(--pc); color: #0c0d10; font-size: 15px; }
+.pill { font-size: 12px; font-weight: 700; letter-spacing: .14em; padding: 4px 10px; border-radius: 99px;
+        background: rgba(255, 255, 255, .12); color: var(--dim); text-transform: uppercase; }
+.pill.play { background: var(--onair); color: #fff; }
+.pill.play::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #fff;
+                     margin-right: 7px; vertical-align: 1px; animation: pulse 1.4s infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+.time { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--dim); font-size: 14px; }
+.title { font-size: clamp(20px, 2.6vw, 40px); font-weight: 800; line-height: 1.08; letter-spacing: -.01em;
+         display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.artist { font-size: clamp(15px, 1.6vw, 24px); font-weight: 500; color: var(--text); opacity: .9;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.album { font-size: clamp(12px, 1.1vw, 16px); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.chip { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 8px; background: rgba(255, 255, 255, .1);
+        font-variant-numeric: tabular-nums; }
+.chip.bpm { box-shadow: inset 0 0 0 1px var(--pc); }
+.nometa .meta, .notime .time { display: none; }
+.swap { animation: swap .7s cubic-bezier(.2, .8, .2, 1); }
+@keyframes swap { from { opacity: 0; transform: translateY(14px); } }
+
+/* ---------- live: lower third with the track on air ---------- */
+body.live #stage { align-items: flex-end; justify-content: flex-start; padding: 0 0 5vh 4vw; }
+body.live .card { flex: 0 1 auto; max-width: 900px; grid-template-columns: 110px 1fr; gap: 20px; padding: 16px 28px 16px 16px;
+                  border-radius: 16px; border-left: 5px solid var(--pc); }
+body.live .card.hidden { display: none; }
+body.live .card.idle { opacity: 1; filter: none; transform: none; }
+body.live .title { font-size: 30px; -webkit-line-clamp: 1; }
+body.live .artist { font-size: 20px; }
+body.live .album, body.live .meta { display: none; }
+body.live .label { font-size: 11px; font-weight: 800; letter-spacing: .22em; color: var(--pc); text-transform: uppercase; }
+body.live .top { display: none; }
+body:not(.live) .label { display: none; }
+body.live .card.swap { animation: slidein .8s cubic-bezier(.2, .8, .2, 1); }
+@keyframes slidein { from { opacity: 0; transform: translateX(-40px); } }
+
+/* ---------- strip: compact bar with both players ---------- */
+body.strip #stage { align-items: flex-end; padding: 0 2vw 3vh; gap: 14px; }
+body.strip .card { grid-template-columns: 64px 1fr; gap: 14px; padding: 10px 16px 10px 10px; border-radius: 12px; max-width: 640px; }
+body.strip .cover { border-radius: 8px; }
+body.strip .title { font-size: 19px; -webkit-line-clamp: 1; }
+body.strip .artist { font-size: 14px; }
+body.strip .album, body.strip .meta { display: none; }
+body.strip .info { gap: 3px; }
+body.strip .deck { width: 20px; height: 20px; font-size: 11px; }
+body.strip .pill { font-size: 10px; padding: 2px 7px; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div class="empty" id="empty">In attesa dei lettori…</div>
+<script>
+const Q = new URLSearchParams(location.search);
+const layout = ["duo", "live", "strip"].includes(Q.get("layout")) ? Q.get("layout") : "duo";
+document.body.classList.add(layout);
+if (Q.get("bg") === "transparent" || Q.has("obs")) document.body.classList.add("transparent");
+if (Q.get("meta") === "0") document.body.classList.add("nometa");
+if (Q.get("time") === "0") document.body.classList.add("notime");
+if (Q.get("scale")) document.body.style.setProperty("--scale", Q.get("scale"));
+const only = Q.get("players") ? Q.get("players").split(",").map(Number) : null;
+const COLORS = ["--p1", "--p2", "--p3", "--p4"];
+const STATE = {play: "on air", pausa: "pausa", cue: "cue", stop: "stop"};
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const cover = p => "/api/cover?path=" + encodeURIComponent(p);
+const cards = new Map();  // player -> {el, path}
+let lastOnAir = null;
+
+function order(list) {
+  if (only) return only.map(n => list.find(p => p.player === n)).filter(Boolean);
+  const o = JSON.parse(localStorage.order || "[]"), pos = n => { const i = o.indexOf(n); return i < 0 ? 100 + n : i; };
+  return [...list].sort((a, b) => pos(a.player) - pos(b.player));
+}
+
+function card(n) {
+  let c = cards.get(n);
+  if (c) return c;
+  const el = document.createElement("div");
+  el.className = "card";
+  el.style.setProperty("--pc", `var(${COLORS[(n - 1) % 4]})`);
+  el.innerHTML = `<div class="bgart"></div><img class="cover" alt="">
+    <div class="info"><div class="label">Now playing</div>
+      <div class="top"><span class="deck">${n}</span><span class="pill"></span><span class="time"></span></div>
+      <div class="title"></div><div class="artist"></div><div class="album"></div><div class="meta"></div></div>`;
+  c = {el, path: undefined};
+  cards.set(n, c);
+  return c;
+}
+
+function update(c, p, idle, hidden) {
+  const el = c.el, t = p.track || {title: p.title || "—"};
+  if (c.path !== p.loaded) {
+    c.path = p.loaded;
+    const src = p.loaded ? cover(p.loaded) : "";
+    el.querySelector(".cover").src = src || "data:,";
+    el.querySelector(".cover").style.visibility = src ? "" : "hidden";
+    el.querySelector(".bgart").style.backgroundImage = src ? `url("${src}")` : "none";
+    el.querySelector(".title").textContent = t.title || "—";
+    el.querySelector(".artist").textContent = t.artist || "";
+    el.querySelector(".album").textContent = [t.album, t.year].filter(Boolean).join(" · ");
+    el.querySelector(".meta").innerHTML = [
+      t.bpm ? `<span class="chip bpm">${Math.round(t.bpm)} BPM</span>` : "",
+      t.key ? `<span class="chip">${esc(t.key)}</span>` : "",
+      t.genre ? `<span class="chip">${esc(t.genre)}</span>` : ""].join("");
+    el.classList.remove("swap"); void el.offsetWidth; el.classList.add("swap");
+  }
+  const pill = el.querySelector(".pill");
+  pill.className = "pill " + p.state_name;
+  pill.textContent = (STATE[p.state_name] || p.state_name) + (p.linked ? "" : " · offline");
+  const dur = p.track && p.track.duration;
+  el.querySelector(".time").textContent = p.loaded && p.played ? mmss(p.played) + (dur ? " / " + mmss(dur) : "") : (dur ? mmss(dur) : "");
+  el.classList.toggle("idle", idle);
+  el.classList.toggle("hidden", hidden);
+}
+
+async function poll() {
+  let list;
+  try { list = await (await fetch("/api/players")).json(); } catch { return; }
+  list = order(list);
+  document.getElementById("empty").style.display = list.length ? "none" : "";
+  const playing = list.filter(p => p.state_name === "play" && p.loaded);
+  // on air = the deck that most recently started playing (the incoming track in a mix)
+  const onAir = playing.sort((a, b) => b.started - a.started)[0];
+  if (onAir) lastOnAir = onAir.player;
+  const stage = document.getElementById("stage");
+  list.forEach((p, i) => {
+    const c = card(p.player);
+    if (stage.children[i] !== c.el) stage.insertBefore(c.el, stage.children[i] || null);
+    const live = layout === "live";
+    update(c, p, playing.length > 0 && p.state_name !== "play",
+           live ? p.player !== lastOnAir || !p.loaded : !p.loaded && layout !== "duo");
+  });
+  for (const [n, c] of cards) if (!list.some(p => p.player === n)) { c.el.remove(); cards.delete(n); }
+}
+poll();
+setInterval(poll, 1000);
 </script>
 </body>
 </html>
