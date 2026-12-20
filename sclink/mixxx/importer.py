@@ -68,6 +68,7 @@ class Report:
     bpm_kept: int = 0  # tracks Mixxx analysed itself (or locked): left alone
     fuzzy: int = 0  # paths matched by name/normalisation instead of exact path
     itunes_playlists: int = 0
+    already: int = 0  # playlists/crates already in Mixxx with the same name and tracks (earlier import)
     itunes_same: int = 0  # iTunes playlists identical to an Engine one (not imported again)
     itunes_skipped: list[str] = field(default_factory=list)
 
@@ -177,10 +178,23 @@ class MixxxImporter:
             return
         self._engine_sets.append(set(ids))
         self._engine_names.add(tl.name.casefold())
-        self._write_playlist(tl.name, ids)
-        report.playlists += 1
+        if self._write_playlist(tl.name, ids, report):
+            report.playlists += 1
 
-    def _write_playlist(self, wanted: str, ids: list[int]) -> str:
+    def _existing(self, table: str, members: str, key: str, wanted: str, ids: list[int], ordered: bool) -> bool:
+        """A list named `wanted` (or "wanted (n)") with exactly these tracks is already there."""
+        order = " ORDER BY position" if ordered else ""
+        for (lid, name) in self.con.execute(f"SELECT id, name FROM {table} WHERE name = ? OR name LIKE ?",
+                                           (wanted, wanted.replace("%", "_") + " (%)")):
+            have = [r[0] for r in self.con.execute(f"SELECT track_id FROM {members} WHERE {key} = ?{order}", (lid,))]
+            if (have == ids) if ordered else (set(have) == set(ids)):
+                return True
+        return False
+
+    def _write_playlist(self, wanted: str, ids: list[int], report: Report) -> str | None:
+        if self._existing("Playlists", "PlaylistTracks", "playlist_id", wanted, ids, ordered=True):
+            report.already += 1
+            return None
         name = self._unique_name("Playlists", wanted)
         (pos,) = self.con.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM Playlists").fetchone()
         cur = self.con.execute(
@@ -201,7 +215,11 @@ class MixxxImporter:
             return
         self._engine_sets.append(set(ids))
         self._engine_names.add(tl.name.casefold())
-        name = self._unique_name("crates", tl.name.replace("/", " - "))
+        wanted = tl.name.replace("/", " - ")
+        if self._existing("crates", "crate_tracks", "crate_id", wanted, ids, ordered=False):
+            report.already += 1
+            return
+        name = self._unique_name("crates", wanted)
         cur = self.con.execute("INSERT INTO crates (name, count, show, locked) VALUES (?, ?, 1, 0)", (name, len(ids)))
         self.con.executemany(
             "INSERT OR IGNORE INTO crate_tracks (crate_id, track_id) VALUES (?, ?)", [(cur.lastrowid, t) for t in ids]
@@ -302,8 +320,8 @@ class MixxxImporter:
                 report.itunes_same += 1
                 continue
             name = pl.name + ITUNES_SUFFIX if pl.name.casefold() in self._engine_names else pl.name
-            self._write_playlist(name, ids)
-            report.itunes_playlists += 1
+            if self._write_playlist(name, ids, report):
+                report.itunes_playlists += 1
 
     def _cue_rows(self, tid: int, sr: int, memo: Memo, overwrite: bool) -> list[tuple]:
         """Rows to insert, slot by slot. Mixxx's own markers (intro/outro/N60 etc.) are never touched.

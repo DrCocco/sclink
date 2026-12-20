@@ -116,6 +116,7 @@ def cmd_import_mixxx(args) -> int:
         f"{r.playlists} playlists, {r.crates} crates, {r.cues} hot cues/loops on {r.tracks_with_cues} tracks, "
         f"{r.playcounts} play counts updated, {r.bpm_grids} BPM grids from Engine "
         f"({r.bpm_kept} analysed by Mixxx kept)"
+        + (f"; {r.already} playlists/crates already in Mixxx left as they are" if r.already else "")
     )
     if args.itunes:
         print(f"iTunes: {r.itunes_playlists} playlists imported, {r.itunes_same} identical to Engine ones skipped, "
