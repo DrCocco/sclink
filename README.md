@@ -122,6 +122,11 @@ http://localhost:8477/nowplaying?layout=live&bg=transparent&players=1,2
 | `scale=1.3` | zoom |
 | `meta=0`, `time=0` | hide BPM / key / genre, hide the play time |
 
+If OBS runs on another computer, start the server with `--ui-lan`: other computers on your network can then open
+`http://<this computer's IP>:8477/nowplaying` (the address is printed at startup). Only the now playing page is
+shared, read-only; choosing lists and loading tracks stay on this computer. Allow TCP port 8477 in the firewall,
+e.g. `sudo ufw allow from 192.168.1.0/24 to any port 8477 proto tcp` with your network's range.
+
 ![The live layout as an OBS overlay](docs/images/nowplaying-obs.png)
 
 <sub>Screenshots use a made-up demo library: artists, tracks and artwork are fictional.</sub>

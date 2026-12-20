@@ -144,6 +144,7 @@ def cmd_pclink_serve(args) -> int:
         allow=args.allow,
         mixxx_db=Path(args.mixxx_db) if args.mixxx_db else None,
         ui_port=args.ui_port,
+        ui_lan=args.ui_lan,
     )
     try:
         asyncio.run(srv.run())
@@ -214,6 +215,8 @@ def main(argv=None) -> int:
                          "(repeatable; default 169.254.0.0/16, the link-local network the players use)")
     sv.add_argument("--mixxx-db", help="Mixxx database for track metadata")
     sv.add_argument("--ui-port", type=int, default=8477, help="web UI port on localhost (0 = off)")
+    sv.add_argument("--ui-lan", action="store_true",
+                    help="also share the now playing page (read-only) with other computers, e.g. one running OBS")
     sv.add_argument("-v", "--verbose", action="store_true")
     sv.set_defaults(func=cmd_pclink_serve)
     ld = plsub.add_parser("load", help="load a file on a linked player")

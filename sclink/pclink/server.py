@@ -22,7 +22,8 @@ log = logging.getLogger("pclink")
 
 EXPORT_PATH = "/DENONDJ2"
 UI_PORT = 8477
-DEFAULT_ALLOW = ["169.254.0.0/16"]  # the players use IPv4 link-local addresses
+DEFAULT_ALLOW = ["169.254.0.0/16"]
+LAN_PATHS = ("/nowplaying", "/nowplaying.html", "/api/players", "/api/cover")  # what --ui-lan shares  # the players use IPv4 link-local addresses
 
 
 def control_socket_path() -> Path:
@@ -53,6 +54,18 @@ def track_info(path: Path, mixxx_db: Path | None = None) -> TrackInfo:
             log.warning("Mixxx DB: %s", e)
     return t
 
+
+
+def _lan_addresses() -> list[str]:
+    """IPv4 addresses of this computer other than loopback and link-local (best effort)."""
+    import subprocess
+
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True,
+                             timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.split()[3].split("/")[0] for line in out.splitlines() if len(line.split()) > 3]
 
 class _Udp(asyncio.DatagramProtocol):
     def __init__(self, name, handler, allow=()):
@@ -91,7 +104,8 @@ def _udp_socket(port: int, bind: str) -> socket.socket:
 
 class PcLinkServer:
     def __init__(self, roots: list[Path], state_dir: Path, bind: str = "0.0.0.0", mixxx_db: Path | None = None,
-                 ui_port: int = UI_PORT, ui_bind: str = "127.0.0.1", allow: list[str] | None = None):
+                 ui_port: int = UI_PORT, ui_bind: str = "127.0.0.1", allow: list[str] | None = None,
+                 ui_lan: bool = False):
         state_dir.mkdir(parents=True, exist_ok=True)
         for name, init in (("SHRHTHDR.dat", b"\x00" * 8), ("SHRHTLST.dat", b"")):
             f = state_dir / name
@@ -107,6 +121,7 @@ class PcLinkServer:
         self.bind = bind
         self.mixxx_db = mixxx_db
         self.ui_port, self.ui_bind = ui_port, ui_bind
+        self.ui_lan = ui_lan  # also serve the (read-only) now playing page to other computers
         self.allow = [ipaddress.ip_network(n, strict=False) for n in (allow if allow is not None else DEFAULT_ALLOW)]
 
     def reload(self) -> dict:
@@ -196,6 +211,11 @@ class PcLinkServer:
 
         from . import webui
 
+        peer = (writer.get_extra_info("peername") or ("",))[0]
+        try:
+            local = ipaddress.ip_address(peer.split("%")[0]).is_loopback
+        except ValueError:
+            local = False
         try:
             while True:
                 head = await reader.readuntil(b"\r\n\r\n")
@@ -208,7 +228,13 @@ class PcLinkServer:
                 body = await reader.readexactly(n) if n else b""
                 u = urlsplit(target)
                 host = headers.get("host", "").rsplit(":", 1)[0].strip("[]").lower()
-                if host not in ("localhost", "127.0.0.1", "::1", self.ui_bind):
+                if not local:
+                    # another computer (e.g. the one running OBS): the now playing page only, read-only
+                    if method == "GET" and u.path in LAN_PATHS:
+                        status, ctype, out = webui.handle(self, method, u.path, parse_qs(u.query), body)
+                    else:
+                        status, ctype, out = 403, "text/plain", b"only /nowplaying is shared on the network"
+                elif host not in ("localhost", "127.0.0.1", "::1", self.ui_bind):
                     # DNS rebinding: a web page whose name resolves to 127.0.0.1
                     status, ctype, out = 403, "text/plain", b"forbidden host"
                 elif method == "POST" and not headers.get("content-type", "").startswith("application/json"):
@@ -249,9 +275,12 @@ class PcLinkServer:
         os.chmod(ctl, 0o600)
         await loop.create_datagram_endpoint(lambda: _Udp("control", self._control), sock=cs)
         if self.ui_port:
-            await asyncio.start_server(self._http, self.ui_bind, self.ui_port)
+            await asyncio.start_server(self._http, "0.0.0.0" if self.ui_lan else self.ui_bind, self.ui_port)
             log.info("web UI: http://%s:%d/", "localhost" if self.ui_bind == "127.0.0.1" else self.ui_bind,
                      self.ui_port)
+            if self.ui_lan:
+                for ip in _lan_addresses():
+                    log.info("now playing for other computers (OBS): http://%s:%d/nowplaying", ip, self.ui_port)
         log.info("PC-Link server up: portmap %d, mountd %d, nfs %d, ufcb %d; roots: %s",
                  PMAP_PORT, MOUNTD_PORT, NFS_PORT, UFCB_PORT, ", ".join(map(str, self.fs.roots)))
         log.info("waiting for players (they broadcast every second on the link-local network)")
