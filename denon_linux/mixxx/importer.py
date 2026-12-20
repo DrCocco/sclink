@@ -1,7 +1,10 @@
-"""Import an Engine 1.x library (playlists, crates, cues, play counts) into Mixxx.
+"""Import an Engine 1.x library (playlists, crates, cues, BPM, play counts), and optionally the
+playlists of an iTunes library, into Mixxx.
 
 Mixxx must not be running. Tracks are matched by their (remapped) absolute path against
-Mixxx's track_locations, so let Mixxx scan the music folder first.
+Mixxx's track_locations, so let Mixxx scan the music folder first. When the remapped path is not
+there, the match is retried with NFC-normalised names, with SMB-illegal characters replaced by "_",
+and finally by unique file name (and size, when known) anywhere in the Mixxx library.
 
 Mixxx conventions used (schema 39, Mixxx 2.5):
   * cue positions are stored as interleaved stereo sample offsets: frames * 2
@@ -9,21 +12,32 @@ Mixxx conventions used (schema 39, Mixxx 2.5):
 """
 from __future__ import annotations
 
+import re
 import shutil
 import sqlite3
 import subprocess
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ..egi.library import Library, TrackList
 from ..egi.memo import Memo, ticks_to_frames
+from .beats import BEATGRID_VERSION, encode_beatgrid, engine_grid
 
 CUE_HOT, CUE_MAIN, CUE_LOOP = 1, 2, 4
 # Mixxx default hot cue palette
 HOTCUE_COLORS = [0xC50A08, 0x32BE44, 0x0044FF, 0xF8D200, 0x42D4F4, 0xAF00CC, 0xFCA6D7, 0xF2F2FF]
 LOOP_COLOR = 0x00FF00
 LOOP_SLOT = 8  # Engine has a single loop; store it as the 9th hot cue
+ITUNES_SUFFIX = " (iTunes)"
+# iTunes playlists that are not DJ material (user decision); matched case-insensitively against the name
+DEFAULT_ITUNES_SKIP = [r"^Acquistato da ", r"^On-The-Go\b", r"^Playlist( \d+)?$"]
+SMB_ILLEGAL = re.compile(r'[?"*:<>|\\]')
+
+
+def nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s)
 
 
 def default_db() -> Path:
@@ -48,6 +62,76 @@ class Report:
     cues: int = 0
     tracks_with_cues: int = 0
     playcounts: int = 0
+    bpm_grids: int = 0  # beat grids written from Engine data
+    bpm_kept: int = 0  # tracks Mixxx analysed itself (or locked): left alone
+    fuzzy: int = 0  # paths matched by name/normalisation instead of exact path
+    itunes_playlists: int = 0
+    itunes_same: int = 0  # iTunes playlists identical to an Engine one (not imported again)
+    itunes_skipped: list[str] = field(default_factory=list)
+
+
+class PathResolver:
+    """Engine/iTunes path on the Mac -> Mixxx track (id, samplerate)."""
+
+    def __init__(self, con: sqlite3.Connection, path_map: list[tuple[str, str]]):
+        self.path_map = path_map
+        self.exact: dict[str, tuple[int, int]] = {}
+        self.by_name: dict[str, list[tuple[str, int, int, int]]] = {}
+        for tid, sr, loc, size in con.execute(
+            "SELECT l.id, l.samplerate, tl.location, tl.filesize FROM library l "
+            "JOIN track_locations tl ON tl.id = l.location WHERE l.mixxx_deleted = 0 AND tl.fs_deleted = 0"
+        ):
+            key = nfc(loc)
+            self.exact[key] = (tid, sr or 44100)
+            self.by_name.setdefault(self._name_key(key.rsplit("/", 1)[-1]), []).append((key, size or 0, tid, sr or 44100))
+        self._cache: dict[tuple[str, int], tuple[int, int] | None] = {}
+        self.fuzzy = 0
+
+    @staticmethod
+    def _name_key(name: str) -> str:
+        return SMB_ILLEGAL.sub("_", nfc(name)).lower()
+
+    def local_path(self, path: str) -> str:
+        for old, new in self.path_map:
+            if path.startswith(old):
+                return new + path[len(old):]
+        return path
+
+    def resolve(self, path: str, size: int = 0) -> tuple[int, int] | None:
+        k = (path, size)
+        if k not in self._cache:
+            self._cache[k] = self._resolve(path, size)
+        return self._cache[k]
+
+    def _resolve(self, path: str, size: int) -> tuple[int, int] | None:
+        lp = nfc(self.local_path(path))
+        if lp in self.exact:
+            return self.exact[lp]
+        smb = "/".join(SMB_ILLEGAL.sub("_", part) for part in lp.split("/"))
+        if smb in self.exact:
+            self.fuzzy += 1
+            return self.exact[smb]
+        cands = self.by_name.get(self._name_key(lp.rsplit("/", 1)[-1]), [])
+        if size:
+            sized = [c for c in cands if c[1] == size]
+            if len(sized) >= 1:
+                cands = sized
+        if len(cands) == 1:
+            self.fuzzy += 1
+            return cands[0][2], cands[0][3]
+        if len(cands) > 1:  # prefer the candidate sharing the longest folder suffix with the wanted path
+            want = lp.lower().split("/")
+            def common(c):
+                got = c[0].lower().split("/")
+                n = 0
+                while n < min(len(got), len(want)) and got[-1 - n] == want[-1 - n]:
+                    n += 1
+                return n
+            best = sorted(cands, key=common, reverse=True)
+            if common(best[0]) > common(best[1]):
+                self.fuzzy += 1
+                return best[0][2], best[0][3]
+        return None
 
 
 class MixxxImporter:
@@ -58,24 +142,19 @@ class MixxxImporter:
         self.con = sqlite3.connect(db_path)
         # Mixxx schemas keep legacy FKs to "library_old"; Mixxx does not enforce them, neither do we
         self.now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-        self._loc = {
-            loc: (tid, sr or 44100)
-            for tid, sr, loc in self.con.execute(
-                "SELECT l.id, l.samplerate, tl.location FROM library l "
-                "JOIN track_locations tl ON tl.id = l.location WHERE l.mixxx_deleted = 0"
-            )
-        }
+        self.resolver = PathResolver(self.con, path_map)
+        self._engine_sets: list[set[int]] = []  # track sets of the imported Engine playlists/crates
+        self._engine_names: set[str] = set()
 
     # -- helpers ---------------------------------------------------------
+    def _abs(self, engine_path: str) -> str:
+        return engine_path if engine_path.startswith("/") else str(self.lib.root / engine_path)
+
     def local_path(self, engine_path: str) -> str:
-        p = engine_path if engine_path.startswith("/") else str(self.lib.root / engine_path)
-        for old, new in self.path_map:
-            if p.startswith(old):
-                return new + p[len(old) :]
-        return p
+        return self.resolver.local_path(self._abs(engine_path))
 
     def mixxx_track(self, engine_path: str):
-        return self._loc.get(self.local_path(engine_path))
+        return self.resolver.resolve(self._abs(engine_path))
 
     def _unique_name(self, table: str, name: str) -> str:
         cand, n = name, 2
@@ -88,7 +167,13 @@ class MixxxImporter:
         ids = self._resolve(tl, report)
         if not ids:
             return
-        name = self._unique_name("Playlists", tl.name)
+        self._engine_sets.append(set(ids))
+        self._engine_names.add(tl.name.casefold())
+        self._write_playlist(tl.name, ids)
+        report.playlists += 1
+
+    def _write_playlist(self, wanted: str, ids: list[int]) -> str:
+        name = self._unique_name("Playlists", wanted)
         (pos,) = self.con.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM Playlists").fetchone()
         cur = self.con.execute(
             "INSERT INTO Playlists (name, position, hidden, date_created, date_modified, locked) "
@@ -100,12 +185,14 @@ class MixxxImporter:
             "INSERT INTO PlaylistTracks (playlist_id, track_id, position, pl_datetime_added) VALUES (?, ?, ?, ?)",
             [(pid, tid, i + 1, self.now) for i, tid in enumerate(ids)],
         )
-        report.playlists += 1
+        return name
 
     def import_crate(self, tl: TrackList, report: Report) -> None:
         ids = list(dict.fromkeys(self._resolve(tl, report)))
         if not ids:
             return
+        self._engine_sets.append(set(ids))
+        self._engine_names.add(tl.name.casefold())
         name = self._unique_name("crates", tl.name.replace("/", " - "))
         cur = self.con.execute("INSERT INTO crates (name, count, show, locked) VALUES (?, ?, 1, 0)", (name, len(ids)))
         self.con.executemany(
@@ -137,7 +224,12 @@ class MixxxImporter:
                     "UPDATE library SET timesplayed = ? WHERE id = ? AND timesplayed < ?", (t.play_count, tid, t.play_count)
                 )
                 report.playcounts += cur.rowcount
-            memo = Memo.for_audio(self.local_path(t.path))
+            loc = self.con.execute(
+                "SELECT tl.location FROM library l JOIN track_locations tl ON tl.id = l.location WHERE l.id = ?",
+                (tid,)).fetchone()[0]
+            memo = Memo.for_audio(loc)
+            if self.import_bpm:
+                self._import_bpm(tid, sr, t.bpm, memo, report)
             if memo is None:
                 continue
             rows = self._cue_rows(tid, sr, memo, overwrite_cues)
@@ -148,6 +240,62 @@ class MixxxImporter:
             n_hot = sum(1 for r in rows if r[1] != CUE_MAIN)
             report.cues += n_hot
             report.tracks_with_cues += 1 if n_hot else 0
+
+    import_bpm = True
+
+    def _import_bpm(self, tid: int, sr: int, db_bpm: int | None, memo: Memo | None, report: Report) -> None:
+        """Engine's BPM as a Mixxx beat grid, unless Mixxx analysed the track itself or the BPM is locked.
+
+        Grids made by Mixxx from a BPM tag (empty beats_sub_version, first beat at 0) are replaced.
+        With a memo the grid gets Engine's decimal BPM and the beat phase that fits Engine's beat markers;
+        without one, Engine's integer BPM with the first beat at 0 (what Mixxx does for tags).
+        """
+        row = self.con.execute("SELECT beats, beats_sub_version, bpm_lock FROM library WHERE id = ?", (tid,)).fetchone()
+        beats, sub, lock = row
+        if lock or (beats is not None and sub):
+            report.bpm_kept += 1
+            return
+        grid = engine_grid(memo, sr) if memo is not None else None
+        if grid is None and db_bpm:
+            grid = (float(db_bpm), 0)
+        if grid is None:
+            return
+        bpm, first = grid
+        self.con.execute(
+            "UPDATE library SET bpm = ?, beats = ?, beats_version = ?, beats_sub_version = '' WHERE id = ?",
+            (bpm, encode_beatgrid(bpm, first), BEATGRID_VERSION, tid))
+        report.bpm_grids += 1
+
+    # -- iTunes ----------------------------------------------------------
+    def import_itunes(self, it, skip: list[str], report: Report) -> None:
+        """iTunes user playlists (smart ones skipped): an iTunes playlist whose tracks are the same as an
+        imported Engine list is not imported again; one that shares its name with an Engine list but differs
+        is imported as "<name> (iTunes)"."""
+        pats = [re.compile(p, re.I) for p in skip]
+        for pl in it.user_playlists(skip_smart=True):
+            if any(p.search(pl.name) for p in pats):
+                report.itunes_skipped.append(pl.name)
+                continue
+            ids = []
+            for i in pl.track_ids:
+                t = it.tracks.get(i)
+                if t is None or not t.path:
+                    continue
+                m = self.resolver.resolve(t.path, t.size)
+                if m:
+                    ids.append(m[0])
+                else:
+                    lp = self.resolver.local_path(t.path)
+                    if lp not in report.unmatched:
+                        report.unmatched.append(lp)
+            if not ids:
+                continue
+            if set(ids) in self._engine_sets:
+                report.itunes_same += 1
+                continue
+            name = pl.name + ITUNES_SUFFIX if pl.name.casefold() in self._engine_names else pl.name
+            self._write_playlist(name, ids)
+            report.itunes_playlists += 1
 
     def _cue_rows(self, tid: int, sr: int, memo: Memo, overwrite: bool) -> list[tuple]:
         """Rows to insert, slot by slot. Mixxx's own markers (intro/outro/N60 etc.) are never touched.
@@ -190,7 +338,8 @@ class MixxxImporter:
             rows.append((tid, CUE_LOOP, start, ticks_to_samples(b, sr) - start, LOOP_SLOT, "Engine loop", LOOP_COLOR))
         return rows
 
-    def run(self, playlists: bool, crates: bool, only: set[str] | None, overwrite_cues: bool) -> Report:
+    def run(self, playlists: bool, crates: bool, only: set[str] | None, overwrite_cues: bool,
+            itunes=None, itunes_skip: list[str] | None = None) -> Report:
         report = Report()
         self.import_track_data(report, overwrite_cues)
         if playlists:
@@ -201,6 +350,9 @@ class MixxxImporter:
             for tl in self.lib.crates:
                 if only is None or tl.name in only:
                     self.import_crate(tl, report)
+        if itunes is not None and only is None:
+            self.import_itunes(itunes, DEFAULT_ITUNES_SKIP if itunes_skip is None else itunes_skip, report)
+        report.fuzzy = self.resolver.fuzzy
         return report
 
 
@@ -213,6 +365,9 @@ def run_import(
     crates: bool = True,
     overwrite_cues: bool = False,
     dry_run: bool = False,
+    itunes_xml: Path | None = None,
+    itunes_skip: list[str] | None = None,
+    import_bpm: bool = True,
 ) -> Report:
     db = db or default_db()
     if not db.exists():
@@ -224,8 +379,14 @@ def run_import(
         backup = db.with_name(db.name + f".bak-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
         shutil.copy2(db, backup)
     imp = MixxxImporter(lib, db, path_map)
+    imp.import_bpm = import_bpm
+    itunes = None
+    if itunes_xml is not None:
+        from ..itunes import ITunesLibrary
+
+        itunes = ITunesLibrary.load(itunes_xml)
     try:
-        report = imp.run(playlists, crates, only, overwrite_cues)
+        report = imp.run(playlists, crates, only, overwrite_cues, itunes=itunes, itunes_skip=itunes_skip)
         if dry_run:
             imp.con.rollback()
         else:

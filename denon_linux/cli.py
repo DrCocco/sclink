@@ -96,12 +96,19 @@ def cmd_import_mixxx(args) -> int:
         crates=not args.no_crates,
         overwrite_cues=args.overwrite_cues,
         dry_run=args.dry_run,
+        itunes_xml=Path(args.itunes).expanduser() if args.itunes else None,
+        itunes_skip=args.itunes_skip,
+        import_bpm=not args.no_bpm,
     )
     print(
-        f"{'[dry run] ' if args.dry_run else ''}matched {r.matched} tracks, "
+        f"{'[dry run] ' if args.dry_run else ''}matched {r.matched} tracks ({r.fuzzy} by name), "
         f"{r.playlists} playlists, {r.crates} crates, {r.cues} hot cues/loops on {r.tracks_with_cues} tracks, "
-        f"{r.playcounts} play counts updated"
+        f"{r.playcounts} play counts updated, {r.bpm_grids} BPM grids from Engine "
+        f"({r.bpm_kept} analysed by Mixxx kept)"
     )
+    if args.itunes:
+        print(f"iTunes: {r.itunes_playlists} playlists imported, {r.itunes_same} identical to Engine ones skipped, "
+              f"{len(r.itunes_skipped)} skipped by name: {', '.join(r.itunes_skipped)}")
     if r.unmatched:
         print(f"{len(r.unmatched)} tracks referenced by imported lists not found in Mixxx, e.g.:", file=sys.stderr)
         for u in r.unmatched[:10]:
@@ -173,6 +180,10 @@ def main(argv=None) -> int:
     im.add_argument("--no-playlists", action="store_true")
     im.add_argument("--no-crates", action="store_true")
     im.add_argument("--overwrite-cues", action="store_true", help="replace cues already set in Mixxx")
+    im.add_argument("--itunes", metavar="XML", help="also import playlists from this iTunes Music Library.xml")
+    im.add_argument("--itunes-skip", action="append", metavar="REGEX",
+                    help="skip iTunes playlists matching (repeatable; default: language courses, On-The-Go, ...)")
+    im.add_argument("--no-bpm", action="store_true", help="do not write Engine BPM/beat grids")
     im.add_argument("--dry-run", action="store_true")
     im.set_defaults(func=cmd_import_mixxx)
 
