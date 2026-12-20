@@ -136,6 +136,15 @@ def _sessions(srv, players):
 
 
 def handle(srv, method: str, path: str, query: dict, body: bytes):
+    status, ctype, out = _handle(srv, method, path, query, body)
+    if method == "POST" and path != "/api/view":
+        log.info("%s %s -> %d %s", method, path, status, out[:120].decode("utf-8", "replace") if status != 200 else "")
+    elif status >= 400:
+        log.info("%s %s -> %d", method, path, status)
+    return status, ctype, out
+
+
+def _handle(srv, method: str, path: str, query: dict, body: bytes):
     if method == "GET" and path in ("/", "/index.html"):
         return 200, "text/html; charset=utf-8", PAGE.encode()
     if method == "GET" and path == "/api/library":
@@ -220,6 +229,7 @@ header h1 span { color: var(--dim); font-weight: 400; }
 .player .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
 .player .send { font-size: 11px; color: var(--dim); margin-left: auto; }
 .player.target .send { color: var(--pc); }
+.notarget{align-self:center;color:#f5b041;font-weight:600;padding:0 12px}
 .noplayer { color: var(--dim); }
 #filters { grid-column: 2; display: flex; gap: 8px; align-items: center; padding: 8px 12px; flex-wrap: wrap;
            border-bottom: 1px solid var(--line); background: var(--panel); }
@@ -513,6 +523,7 @@ function renderRows() {
 $("rows").addEventListener("click", e => {
   const tr = e.target.closest("tr"); if (!tr) return;
   const i = Number(tr.dataset.i);
+  if (players.length && !players.some(p => targets.has(p.player))) toast("Nessun lettore attivo: clicca su un lettore in alto per mandargli la lista");
   for (const p of players.filter(p => targets.has(p.player) && playerOnView(p))) api("/api/cursor", {player: p.player, index: i});
   setTimeout(pollPlayers, 100);
 });
@@ -583,7 +594,8 @@ function renderPlayers() {
         <span class="title">${esc(p.title || "—")}</span>
         <span class="state">${esc(where)}</span></div>
       <span class="send">${targets.has(p.player) ? "● lista" : "○"}</span></div>`;
-  }).join("");
+  }).join("") + (players.some(p => targets.has(p.player)) ? "" :
+    `<span class="notarget">⚠ nessun lettore riceve la lista: clicca su un lettore per attivare “● lista”</span>`);
 }
 function movePlayer(n, d) {
   const cur = [...document.querySelectorAll("#players .player")].map(el => Number(el.dataset.p));
