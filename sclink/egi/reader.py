@@ -86,6 +86,9 @@ class EgiDatabase:
             seen.add(node)
             b = self.page(btype, node)
             _prev, _next, right, count = struct.unpack_from("<4I", b, 0)
+            room = (self.page_size - 0x10) // (entry_size if right == 0 else 4 + key_size)
+            if count > room:
+                raise EgiError(f"block {node}: {count} entries do not fit in a page")
             if right == 0:
                 out.extend(b[0x10 + i * entry_size : 0x10 + (i + 1) * entry_size] for i in range(count))
                 continue
@@ -100,6 +103,7 @@ class EgiDatabase:
         off = (ptr & ((1 << shift) - 1)) * unit
         buf = bytearray()
         page = self.page(btype, blk)
+        visited = {blk}
 
         def take(n: int) -> bytes:
             nonlocal page, off
@@ -107,6 +111,9 @@ class EgiDatabase:
             while n:
                 if off >= self.page_size:
                     nxt = struct.unpack_from("<I", page, 4)[0]
+                    if nxt in visited:
+                        raise EgiError(f"cycle in the row chain at block {nxt}")
+                    visited.add(nxt)
                     page = self.page(btype, nxt)
                     off = 8
                 chunk = min(n, self.page_size - off)
@@ -117,6 +124,8 @@ class EgiDatabase:
 
         tag = chr(take(1)[0])
         size = int.from_bytes(take(size_len), "little")
+        if size > len(self._files[btype]):
+            raise EgiError(f"row of {size} bytes is larger than the database")
         buf += take(size)
         return tag, bytes(buf)
 

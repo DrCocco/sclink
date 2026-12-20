@@ -28,7 +28,8 @@ UFCB_PORT = 17485
 PROG_PMAP, PROG_NFS, PROG_MOUNT, PROG_UFCB = 100000, 100003, 100005, 0x44264D
 
 NFS_OK, NFSERR_PERM, NFSERR_NOENT, NFSERR_IO, NFSERR_ACCES, NFSERR_NOTDIR = 0, 1, 2, 5, 13, 20
-NFSERR_ROFS, NFSERR_STALE = 30, 70
+NFSERR_ROFS, NFSERR_STALE, NFSERR_NOSPC = 30, 70, 28
+MAX_STATE_FILE = 4 << 20  # hot list files: 4 players x 100 records of 0xA0A bytes is ~1 MB
 FH_SIZE = 32
 MAX_READ = 8192
 
@@ -241,6 +242,8 @@ class RpcServices:
                 return p32(NFSERR_ROFS)
             _, off, _ = u.u32(), u.u32(), u.u32()
             data = u.opaque()
+            if off + len(data) > MAX_STATE_FILE:
+                return p32(NFSERR_NOSPC)
             with open(p, "r+b") as f:
                 f.seek(off)
                 f.write(data)

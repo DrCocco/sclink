@@ -46,7 +46,7 @@ No root is needed: the server uses only unprivileged UDP ports.
 ## Install
 
 ```sh
-uv tool install git+https://github.com/OWNER/sclink
+uv tool install git+https://github.com/DrCocco/sclink
 sclink --help
 ```
 
@@ -63,6 +63,14 @@ nmcli connection up sc-link
 ```
 
 If a firewall is active, allow incoming **UDP 17484, 17485, 2049 and 42039** on that interface.
+
+### What is exposed
+
+The players have no authentication, so neither has PC-Link: any device that can reach those ports can browse and
+stream the shared folders (read-only; the only writable files are the shared hot list in `~/.local/share/sclink`).
+sclink therefore answers only hosts on the link-local network 169.254.0.0/16 the players use; `--allow CIDR` changes
+that. Keep the players' Ethernet separate from untrusted networks. The web UI listens on localhost only and refuses
+requests from other web sites.
 
 ## PC-Link
 

@@ -137,11 +137,17 @@ class PathResolver:
 
 
 class MixxxImporter:
-    def __init__(self, lib: Library, db_path: Path, path_map: list[tuple[str, str]]):
+    def __init__(self, lib: Library, db_path: Path, path_map: list[tuple[str, str]], dry_run: bool = False):
         self.lib = lib
         self.db_path = db_path
         self.path_map = path_map
-        self.con = sqlite3.connect(db_path)
+        if dry_run:  # work on an in-memory copy: the real database is only read
+            src = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            self.con = sqlite3.connect(":memory:")
+            src.backup(self.con)
+            src.close()
+        else:
+            self.con = sqlite3.connect(db_path, timeout=5)
         # Mixxx schemas keep legacy FKs to "library_old"; Mixxx does not enforce them, neither do we
         self.now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         self.resolver = PathResolver(self.con, path_map)
@@ -379,8 +385,13 @@ def run_import(
     lib = Library.open(source)
     if not dry_run:
         backup = db.with_name(db.name + f".bak-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
-        shutil.copy2(db, backup)
-    imp = MixxxImporter(lib, db, path_map)
+        src, dst = sqlite3.connect(f"file:{db}?mode=ro", uri=True), sqlite3.connect(backup)
+        try:
+            src.backup(dst)  # consistent copy, WAL included
+        finally:
+            src.close()
+            dst.close()
+    imp = MixxxImporter(lib, db, path_map, dry_run=dry_run)
     imp.import_bpm = import_bpm
     itunes = None
     if itunes_xml is not None:

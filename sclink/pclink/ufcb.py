@@ -27,6 +27,8 @@ CMD_NAMES = {1: "Link", 2: "Status", 3: "Window", 4: "Scroll", 5: "Enter", 6: "C
 ST_STATUS, ST_MUSIC, ST_TEXT, ST_EMPTY, ST_HOTLIST = 1, 2, 3, 4, 5
 # Status play_state values observed on the SC2900 (Engine marks a track as played on 1)
 PLAY_STATE_PLAY, PLAY_STATE_PAUSE, PLAY_STATE_CUE = 1, 2, 3
+MAX_PLAYER_NO = 8  # the player number shown on the display (1-4 in practice)
+SESSION_TIMEOUT = 600
 
 # MusicInfo field ids (DMServer::userCb_MusicInfo)
 FIELD_GENRE, FIELD_ARTIST, FIELD_ALBUM, FIELD_TITLE, FIELD_FILENAME, FIELD_DIRECTORY = range(6)
@@ -173,8 +175,11 @@ class UfcbServer:
     def handle(self, body: bytes, peer) -> bytes:
         player_no, cmd, ln = struct.unpack_from(">HHI", body, 0)
         req = body[8 : 8 + ln]
+        if not 1 <= player_no <= MAX_PLAYER_NO:
+            return b""
         s = self.players.get((peer[0], player_no))
         if s is None:
+            self._prune()
             s = self.players[(peer[0], player_no)] = PlayerSession(peer[0], player_no)
             if self.library is not None:
                 from .browser import Browser
@@ -184,6 +189,13 @@ class UfcbServer:
         params = req[4:]
         out = self._handle(s, cmd, params)
         return struct.pack(">HHI", player_no, cmd, len(out)) + out
+
+    def _prune(self):
+        """Forget sessions silent for a while (a linked player sends Status every ~50 ms)."""
+        now = time.monotonic()
+        for k in [k for k, s in self.players.items() if now - s.last_seen > SESSION_TIMEOUT]:
+            log.info("player %d at %s: forgotten after %d s of silence", k[1], k[0], SESSION_TIMEOUT)
+            del self.players[k]
 
     def _elm2(self, s: PlayerSession) -> tuple[int, int]:
         return s.browser.elm2() if s.browser is not None else (0, 8)

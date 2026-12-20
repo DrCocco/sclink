@@ -5,6 +5,7 @@ Run `sclink pclink serve --root ~/Music`, then `sclink pclink load [--player N] 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ log = logging.getLogger("pclink")
 
 EXPORT_PATH = "/DENONDJ2"
 UI_PORT = 8477
+DEFAULT_ALLOW = ["169.254.0.0/16"]  # the players use IPv4 link-local addresses
 
 
 def control_socket_path() -> Path:
@@ -35,12 +37,14 @@ def track_info(path: Path, mixxx_db: Path | None = None) -> TrackInfo:
     if db.exists():
         try:
             con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-            row = con.execute(
-                "SELECT l.title, l.artist, l.album, l.genre, l.bpm FROM library l "
-                "JOIN track_locations tl ON tl.id = l.location WHERE tl.location = ?",
-                (str(path),),
-            ).fetchone()
-            con.close()
+            try:
+                row = con.execute(
+                    "SELECT l.title, l.artist, l.album, l.genre, l.bpm FROM library l "
+                    "JOIN track_locations tl ON tl.id = l.location WHERE tl.location = ?",
+                    (str(path),),
+                ).fetchone()
+            finally:
+                con.close()
             if row:
                 t.title = row[0] or t.title
                 t.artist, t.album, t.genre = row[1] or "", row[2] or "", row[3] or ""
@@ -51,15 +55,23 @@ def track_info(path: Path, mixxx_db: Path | None = None) -> TrackInfo:
 
 
 class _Udp(asyncio.DatagramProtocol):
-    def __init__(self, name, handler):
+    def __init__(self, name, handler, allow=()):
         self.name = name
         self.handler = handler
+        self.allow = allow  # networks whose hosts may talk to us (players are link-local)
+        self.refused: set[str] = set()
         self.transport = None
 
     def connection_made(self, transport):
         self.transport = transport
 
     def datagram_received(self, data, addr):
+        if self.allow and not any(ipaddress.ip_address(addr[0]) in n for n in self.allow):
+            if addr[0] not in self.refused:
+                self.refused.add(addr[0])
+                log.warning("%s: ignoring %s (not in %s; see --allow)", self.name, addr[0],
+                            ", ".join(map(str, self.allow)))
+            return
         try:
             out = self.handler(data, addr)
         except Exception:
@@ -79,7 +91,7 @@ def _udp_socket(port: int, bind: str) -> socket.socket:
 
 class PcLinkServer:
     def __init__(self, roots: list[Path], state_dir: Path, bind: str = "0.0.0.0", mixxx_db: Path | None = None,
-                 ui_port: int = UI_PORT, ui_bind: str = "127.0.0.1"):
+                 ui_port: int = UI_PORT, ui_bind: str = "127.0.0.1", allow: list[str] | None = None):
         state_dir.mkdir(parents=True, exist_ok=True)
         for name, init in (("SHRHTHDR.dat", b"\x00" * 8), ("SHRHTLST.dat", b"")):
             f = state_dir / name
@@ -95,6 +107,7 @@ class PcLinkServer:
         self.bind = bind
         self.mixxx_db = mixxx_db
         self.ui_port, self.ui_bind = ui_port, ui_bind
+        self.allow = [ipaddress.ip_network(n, strict=False) for n in (allow if allow is not None else DEFAULT_ALLOW)]
 
     def reload(self) -> dict:
         """Reload the browser/command-channel code and the Mixxx library without closing any socket,
@@ -150,7 +163,8 @@ class PcLinkServer:
             return None
         if c.prog != PROG_UFCB or c.proc != 1:
             return reply(c.xid, stat=1)
-        return reply(c.xid, self.ufcb.handle(c.args, addr))
+        out = self.ufcb.handle(c.args, addr)
+        return reply(c.xid, out) if out else None
 
     def _control(self, data, addr):
         try:
@@ -193,18 +207,27 @@ class PcLinkServer:
                     break
                 body = await reader.readexactly(n) if n else b""
                 u = urlsplit(target)
-                try:
-                    status, ctype, out = webui.handle(self, method, u.path, parse_qs(u.query), body)
-                except Exception:
-                    log.exception("web UI: %s %s", method, target)
-                    status, ctype, out = 500, "text/plain", b"internal error"
-                reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 409: "Conflict"}.get(status, "Error")
+                host = headers.get("host", "").rsplit(":", 1)[0].strip("[]").lower()
+                if host not in ("localhost", "127.0.0.1", "::1", self.ui_bind):
+                    # DNS rebinding: a web page whose name resolves to 127.0.0.1
+                    status, ctype, out = 403, "text/plain", b"forbidden host"
+                elif method == "POST" and not headers.get("content-type", "").startswith("application/json"):
+                    # other sites may send "simple" cross-origin POSTs (text/plain, forms), never JSON ones
+                    status, ctype, out = 415, "text/plain", b"JSON only"
+                else:
+                    try:
+                        status, ctype, out = webui.handle(self, method, u.path, parse_qs(u.query), body)
+                    except Exception:
+                        log.exception("web UI: %s %s", method, target)
+                        status, ctype, out = 500, "text/plain", b"internal error"
+                reason = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 409: "Conflict",
+                          415: "Unsupported Media Type"}.get(status, "Error")
                 writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(out)}\r\n"
                              f"Cache-Control: no-store\r\n\r\n".encode() + out)
                 await writer.drain()
                 if headers.get("connection", "").lower() == "close":
                     break
-        except (asyncio.IncompleteReadError, ConnectionError, ValueError):
+        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError, ValueError):
             pass
         finally:
             writer.close()
@@ -218,7 +241,7 @@ class PcLinkServer:
             ("ufcb", UFCB_PORT, self._ufcb),
         ]
         for name, port, handler in endpoints:
-            await loop.create_datagram_endpoint(lambda n=name, h=handler: _Udp(n, h), sock=_udp_socket(port, self.bind))
+            await loop.create_datagram_endpoint(lambda n=name, h=handler: _Udp(n, h, self.allow), sock=_udp_socket(port, self.bind))
         ctl = control_socket_path()
         ctl.unlink(missing_ok=True)
         cs = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)

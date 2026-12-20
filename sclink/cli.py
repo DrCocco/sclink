@@ -140,6 +140,7 @@ def cmd_pclink_serve(args) -> int:
         [Path(r).expanduser() for r in args.root],
         Path(args.state_dir).expanduser() if args.state_dir else default_state_dir(),
         bind=args.bind,
+        allow=args.allow,
         mixxx_db=Path(args.mixxx_db) if args.mixxx_db else None,
         ui_port=args.ui_port,
     )
@@ -206,7 +207,10 @@ def main(argv=None) -> int:
     sv = plsub.add_parser("serve", help="run the server (players link to this computer)")
     sv.add_argument("--root", action="append", required=True, help="music folder to share (repeatable)")
     sv.add_argument("--state-dir", help="writable folder for the shared hot list")
-    sv.add_argument("--bind", default="0.0.0.0")
+    sv.add_argument("--bind", default="0.0.0.0", help="address to listen on (default: all)")
+    sv.add_argument("--allow", action="append", metavar="CIDR",
+                    help="networks the players are on; packets from elsewhere are ignored "
+                         "(repeatable; default 169.254.0.0/16, the link-local network the players use)")
     sv.add_argument("--mixxx-db", help="Mixxx database for track metadata")
     sv.add_argument("--ui-port", type=int, default=8477, help="web UI port on localhost (0 = off)")
     sv.add_argument("-v", "--verbose", action="store_true")

@@ -12,6 +12,14 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 
+def _num(v) -> int | None:
+    """An integer from a plist value, or None when it is not one."""
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
 @dataclass
 class ITunesTrack:
     id: int
@@ -54,20 +62,23 @@ class ITunesLibrary:
         mf = d.get("Music Folder")
         lib.music_folder = _url_path(mf) if mf else None
         for tid, t in d.get("Tracks", {}).items():
+            if _num(tid) is None or not isinstance(t, dict):
+                continue
             loc = t.get("Location")
             lib.tracks[int(tid)] = ITunesTrack(
-                id=int(tid), path=_url_path(loc) if loc else None, title=t.get("Name", ""),
+                id=int(tid), path=_url_path(loc) if isinstance(loc, str) else None, title=t.get("Name", ""),
                 artist=t.get("Artist", ""), album=t.get("Album", ""), genre=t.get("Genre", ""),
-                bpm=int(t.get("BPM", 0) or 0), play_count=int(t.get("Play Count", 0) or 0),
-                rating=int(t.get("Rating", 0) or 0), size=int(t.get("Size", 0) or 0),
-                duration_ms=int(t.get("Total Time", 0) or 0), kind=t.get("Kind", ""),
+                bpm=_num(t.get("BPM")) or 0, play_count=_num(t.get("Play Count")) or 0,
+                rating=_num(t.get("Rating")) or 0, size=_num(t.get("Size")) or 0,
+                duration_ms=_num(t.get("Total Time")) or 0, kind=t.get("Kind", ""),
             )
         raw = d.get("Playlists", [])
         names = {p.get("Playlist Persistent ID"): (p.get("Name", ""), p.get("Parent Persistent ID")) for p in raw}
 
         def folder_of(pid):
-            parts = []
-            while pid and pid in names:
+            parts, seen = [], set()
+            while pid and pid in names and pid not in seen:
+                seen.add(pid)
                 name, pid = names[pid]
                 parts.append(name)
             return "/".join(reversed(parts)) or None
@@ -75,7 +86,8 @@ class ITunesLibrary:
         for p in raw:
             lib.playlists.append(ITunesPlaylist(
                 name=p.get("Name", ""),
-                track_ids=[int(i["Track ID"]) for i in p.get("Playlist Items", []) if "Track ID" in i],
+                track_ids=[int(i["Track ID"]) for i in p.get("Playlist Items", [])
+                           if isinstance(i, dict) and _num(i.get("Track ID")) is not None],
                 smart="Smart Info" in p,
                 system=bool(p.get("Master")) or "Distinguished Kind" in p,
                 folder=folder_of(p.get("Parent Persistent ID")),
