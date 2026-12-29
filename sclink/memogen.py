@@ -232,7 +232,8 @@ def plan(roots: list[Path], mixxx_db: Path, redo: set[str] = frozenset(), match:
             for f in files:
                 p = Path(d) / f
                 low = str(p).lower()
-                if p.suffix.lower() not in MEMO_EXT or (match and match.lower() not in low) or any(e in low for e in excl):
+                if f.startswith(".") or p.suffix.lower() not in MEMO_EXT or (match and match.lower() not in low) \
+                        or any(e in low for e in excl):  # dot files: macOS "._" metadata; Mixxx skips them too
                     continue
                 stats["tracks"] += 1
                 mp = Memo.path_for(p)
