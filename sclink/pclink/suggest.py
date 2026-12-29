@@ -442,6 +442,7 @@ def get(srv) -> Suggester:
     """The server's suggester, recreated after a reload (new module) or a library reload."""
     s = getattr(srv, "_suggester", None)
     if not isinstance(s, Suggester) or s.library is not srv.library:
-        # keep the Last.fm worker (and its thread) across reloads
-        s = srv._suggester = Suggester(srv.library, getattr(s, "lastfm", None))
+        # keep the worker (and its thread) across library reloads, not across code reloads
+        old = getattr(s, "lastfm", None)
+        s = srv._suggester = Suggester(srv.library, old if isinstance(old, LastFm) else None)
     return s
