@@ -25,13 +25,14 @@ def test_memo_roundtrip_in_engine_order():
 
 
 @pytest.mark.parametrize("first_sound, cue", [
-    (0.0, 0.1),     # silence-free start before the first beat: the first beat
-    (2.03, 2.1),    # sound 70 ms ahead of a beat: that beat
-    (2.12, 2.1),    # a little after: the same beat
-    (2.30, 2.6),    # off the grid (more than a quarter beat late): the next beat
+    (0.0, 0.0),     # no silence: the start
+    (2.05, 2.1),    # 50 ms ahead of a beat (1/10 beat): onto the beat
+    (2.13, 2.1),    # a little after: onto the beat
+    (1.85, 1.85),   # a pickup half a beat early: where the sound starts
+    (0.30, 0.30),   # sound before the first beat, far from it
 ])
-def test_cue_on_the_beat_at_the_first_sound(first_sound, cue):
-    assert memogen.cue_beat(first_sound, 0.1, 0.5) == pytest.approx(cue)
+def test_cue_at_the_first_sound_snapped_to_a_near_beat(first_sound, cue):
+    assert memogen.cue_at(first_sound, np.arange(0.6, 10, 0.5)) == pytest.approx(cue)
 
 
 def test_beatmap_decoding():
@@ -68,7 +69,7 @@ def test_analyse_finds_the_first_sound_and_the_bands():
 def test_plan_takes_only_tracks_analysed_by_mixxx(tmp_path):
     music = tmp_path / "music"
     music.mkdir()
-    for n in ("analysed.mp3", "tag.mp3", "engine.mp3", "unknown.m4a", "notes.txt"):
+    for n in ("analysed.mp3", "tag.mp3", "engine.mp3", "unknown.m4a", "notes.txt", "hd.mp3"):
         (music / n).write_bytes(b"x")
     (music / ".DDJMEMO").mkdir()
     (music / ".DDJMEMO" / "engine.mmp").write_bytes(b"MEMO")
@@ -76,13 +77,16 @@ def test_plan_takes_only_tracks_analysed_by_mixxx(tmp_path):
     con = sqlite3.connect(db)
     con.executescript("""CREATE TABLE track_locations (id INTEGER PRIMARY KEY, location TEXT);
         CREATE TABLE library (id INTEGER PRIMARY KEY, location INTEGER, bpm REAL, beats BLOB, beats_version TEXT,
-                              beats_sub_version TEXT, samplerate INTEGER, mixxx_deleted INTEGER DEFAULT 0);
+                              beats_sub_version TEXT, samplerate INTEGER, mixxx_deleted INTEGER DEFAULT 0,
+                              duration REAL DEFAULT 300);
         CREATE TABLE cues (id INTEGER PRIMARY KEY, track_id INTEGER, type INTEGER, position INTEGER, length INTEGER,
                            hotcue INTEGER);""")
     grid = encode_beatgrid(125.0, 4410)
     for i, (n, sub) in enumerate((("analysed.mp3", "QM"), ("tag.mp3", ""), ("engine.mp3", "QM")), 1):
         con.execute("INSERT INTO track_locations VALUES (?, ?)", (i, str(music / n)))
-        con.execute("INSERT INTO library VALUES (?, ?, 125, ?, 'BeatGrid-2.0', ?, 44100, 0)", (i, i, grid, sub))
+        con.execute("INSERT INTO library VALUES (?, ?, 125, ?, 'BeatGrid-2.0', ?, 44100, 0, 300)", (i, i, grid, sub))
+    con.execute("INSERT INTO track_locations VALUES (4, ?)", (str(music / "hd.mp3"),))
+    con.execute("INSERT INTO library VALUES (4, 4, 125, ?, 'BeatGrid-2.0', 'QM', 48000, 0, 300)", (grid,))
     con.execute("INSERT INTO cues VALUES (1, 1, 1, 88200, 0, 2)")  # hot cue 3 at 1 s
     con.commit()
     con.close()
@@ -91,7 +95,9 @@ def test_plan_takes_only_tracks_analysed_by_mixxx(tmp_path):
     assert jobs[0].grid == ("grid", 125.0, 0.1) and jobs[0].cues == [(1, 1.0, 0.0, 2)]
     assert jobs[0].memo == music / ".DDJMEMO" / "analysed.mmp"
     assert (st["have"], st["tag_bpm"], st["not_in_mixxx"]) == (1, 1, 1) and st["pending"] == [2]
+    assert st["rate"] == [(str(music / "hd.mp3"), 48000)]
     assert memogen.plan([music], db, exclude=("ANALYSED",))[0] == []
+    assert memogen.plan([music], db, max_minutes=4)[1]["long"] == 3
 
     con = sqlite3.connect(db)
     con.executescript("""CREATE TABLE crates (id INTEGER PRIMARY KEY, name TEXT, count INTEGER, show INTEGER, locked INTEGER);

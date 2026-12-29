@@ -223,7 +223,7 @@ def cmd_memo(args) -> int:
     reg = memogen.Registry(Path.home() / ".local" / "share" / "sclink" / "memos-written.json")
     jobs, st = memogen.plan([Path(r).expanduser().resolve() for r in args.root], db,
                             redo=reg.paths if args.redo else set(), match=args.match or "",
-                            exclude=tuple(args.exclude or ()))
+                            exclude=tuple(args.exclude or ()), max_minutes=args.max_minutes)
     if args.crate:
         from datetime import datetime
 
@@ -255,6 +255,14 @@ def cmd_memo(args) -> int:
         print(f"{skipped} skipped, the player analyses them itself: not analysed by Mixxx "
               f"({st['tag_bpm']} with a BPM from the tag only, {st['no_bpm']} without BPM, "
               f"{st['not_in_mixxx']} not in Mixxx). Analyse them in Mixxx and run this again.")
+    if st["long"]:
+        print(f"{st['long']} longer than {args.max_minutes:g} minutes left to the player (mixes, live sets)")
+    if st["rate"]:
+        print(f"{len(st['rate'])} not at 44.1 kHz, which the players cannot play (convert them to load them):")
+        for path, sr in st["rate"][:10]:
+            print(f"   {sr} Hz  {path}")
+        if len(st["rate"]) > 10:
+            print(f"   … and {len(st['rate']) - 10} more")
     if args.dry_run or not jobs:
         for j in jobs[:20]:
             print("  ", j.path)
@@ -359,6 +367,8 @@ def main(argv=None) -> int:
                     "e.g. sample packs")
     mm.add_argument("--crate", metavar="NAME", help="put the tracks Mixxx still has to analyse in this Mixxx crate "
                     "(created or replaced; Mixxx must be closed) and write nothing else")
+    mm.add_argument("--max-minutes", type=float, default=15, help="leave out longer tracks: mixes and live sets "
+                    "drift in tempo, the player follows them better itself (default 15; 0 = no limit)")
     mm.add_argument("--limit", type=int, default=0, help="at most this many tracks")
     mm.add_argument("--redo", action="store_true", help="also rewrite the files sclink wrote before "
                     "(e.g. after changing cues in Mixxx); files written by Engine are never touched")

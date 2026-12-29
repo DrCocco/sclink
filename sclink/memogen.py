@@ -5,8 +5,11 @@ From Mixxx: BPM and beat grid (only grids made by Mixxx's analyser: a grid from 
 which says nothing about where the beats are), hot cues and the first saved loop. From the audio (decoded with ffmpeg):
 - the overview waveform: per column, the level of the lows / mids / highs (WVCL, planar R, G, B) and their sum (WAVE),
   scaled as Engine does (fitted on Engine's own files: r = 0.97 / 0.93 / 0.92, and 0.997 for WAVE);
-- the first sound (-50 dB from the loud parts, which is where Engine put its cue: median 1 ms off): the cue goes on the
-  beat at the first sound (or the next one when the sound starts off the grid), so the silence before it is skipped.
+- the first sound (-50 dB from the loud parts, which is where Engine put its cue: median 1 ms off): the cue goes there,
+  so the silence before it is skipped, and onto the beat when the sound starts within 1/8 beat of one (a drum pickup
+  half a beat before the grid's first beat keeps its own place).
+The players only play 44.1 kHz audio, so other sample rates are left out; so are tracks longer than `max_minutes`
+(mixes and live sets, whose tempo drifts: the player follows it better on its own).
 Album art (DPIC) comes from the file's tags, 240 pixels wide like Engine's. Files written by Engine are never touched.
 """
 from __future__ import annotations
@@ -76,12 +79,17 @@ def analyse(x: np.ndarray) -> Audio:
     return Audio(duration, wave.tobytes(), color.tobytes(), first)
 
 
-def cue_beat(first_sound: float, phase: float, period: float) -> float:
-    """The beat at the first sound: the nearest one when the sound starts within a quarter beat of it, else the next."""
-    k = round((first_sound - phase) / period)
-    if first_sound - (phase + k * period) > period / 4:
-        k += 1
-    return max(phase + max(k, 0) * period, 0.0)
+SNAP = 1 / 8  # of a beat
+
+
+def cue_at(first_sound: float, beats) -> float:
+    """The first sound, moved onto the nearest beat when it is within 1/8 beat of it."""
+    if len(beats) == 0:
+        return first_sound
+    i = int(np.searchsorted(beats, first_sound))
+    j = min((k for k in (i - 1, i) if 0 <= k < len(beats)), key=lambda k: abs(beats[k] - first_sound))
+    period = (beats[-1] - beats[0]) / (len(beats) - 1) if len(beats) > 1 else 0.5
+    return float(beats[j]) if abs(beats[j] - first_sound) <= period * SNAP else first_sound
 
 
 def cover_jpeg(path: Path) -> bytes:
@@ -185,18 +193,7 @@ def build(path: Path, grid: tuple, cues: list[tuple[int, float, float, int]]) ->
     m.bpm = float(round(bpm, 3))
     m.beats = [to_ticks(b) for b in beats]
     m.beats_bpm10 = bpm10
-    if grid[0] == "grid":
-        period = 60.0 / bpm
-        m.cue = to_ticks(cue_beat(a.first_sound, beats[0] if beats else 0.0, period))
-    elif beats:  # the beat nearest the first sound, or the next one when the sound starts off the beats
-        i = int(np.searchsorted(beats, a.first_sound))
-        cands = [j for j in (i - 1, i) if 0 <= j < len(beats)]
-        j = min(cands, key=lambda j: abs(beats[j] - a.first_sound))
-        if a.first_sound - beats[j] > (beats[min(j + 1, len(beats) - 1)] - beats[j]) / 4:
-            j = min(j + 1, len(beats) - 1)
-        m.cue = to_ticks(beats[j])
-    else:
-        m.cue = to_ticks(a.first_sound)
+    m.cue = to_ticks(cue_at(a.first_sound, beats))
     for typ, pos, length, hot in cues:
         if typ == CUE_HOT and 0 <= hot < 8:
             m.hotcues[hot] = to_ticks(pos)
@@ -215,15 +212,17 @@ class Job:
 
 
 def plan(roots: list[Path], mixxx_db: Path, redo: set[str] = frozenset(), match: str = "",
-         exclude: tuple[str, ...] = ()) -> tuple[list[Job], dict]:
+         exclude: tuple[str, ...] = (), max_minutes: float = 15) -> tuple[list[Job], dict]:
     """The tracks under `roots` without an Engine memo (or with one sclink wrote, listed in `redo`) that Mixxx has
     analysed. `match`: only paths containing this text; `exclude`: not those containing one of these (case ignored).
     stats["pending"]: Mixxx ids of the tracks Mixxx still has to analyse."""
     con = sqlite3.connect(f"file:{mixxx_db}?mode=ro", uri=True)
     rows = {loc: r for loc, *r in con.execute(
-        "SELECT tl.location, l.id, l.bpm, l.beats, l.beats_version, l.beats_sub_version, l.samplerate FROM library l "
+        "SELECT tl.location, l.id, l.bpm, l.beats, l.beats_version, l.beats_sub_version, l.samplerate, l.duration "
+        "FROM library l "
         "JOIN track_locations tl ON tl.id = l.location WHERE l.mixxx_deleted = 0")}
-    stats = {"tracks": 0, "have": 0, "todo": 0, "tag_bpm": 0, "no_bpm": 0, "not_in_mixxx": 0, "pending": []}
+    stats = {"tracks": 0, "have": 0, "todo": 0, "tag_bpm": 0, "no_bpm": 0, "not_in_mixxx": 0, "pending": [],
+             "rate": [], "long": 0}
     excl = [e.lower() for e in exclude]
     jobs = []
     for root in roots:
@@ -244,7 +243,13 @@ def plan(roots: list[Path], mixxx_db: Path, redo: set[str] = frozenset(), match:
                 if not r:
                     stats["not_in_mixxx"] += 1
                     continue
-                tid, bpm, beats, ver, sub, sr = r
+                tid, bpm, beats, ver, sub, sr, duration = r
+                if max_minutes and (duration or 0) > max_minutes * 60:
+                    stats["long"] += 1
+                    continue
+                if sr and sr != 44100:  # the players cannot play it
+                    stats["rate"].append((str(p), sr))
+                    continue
                 grid = None
                 if beats and sub and sr:  # only grids from Mixxx's analyser (the player does better than a tag)
                     if ver == "BeatGrid-2.0":
