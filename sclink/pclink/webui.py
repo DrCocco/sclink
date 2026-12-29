@@ -300,7 +300,7 @@ const IT = {
     "Nessun lettore attivo: clicca su un lettore in alto per mandargli la lista",
   "\"{t}\" → player {n}": "\"{t}\" → lettore {n}", "Player {n} is playing": "Il lettore {n} sta suonando",
   "Load anyway": "Carica comunque", "error": "errore", "Choose a player at the top first": "Scegli prima un lettore in alto",
-  "follows this list · {i}/{n}": "segue questa lista · {i}/{n}", "PC list": "lista PC", "on the player": "dal lettore",
+"PC list": "lista PC", "on the player": "dal lettore",
   "Click: the list chosen here goes to this player · drop a track here to load it":
     "Clic: la lista scelta qui va su questo lettore · trascina qui una traccia per caricarla",
   "Drop a track here to load it · click: bring this deck back to the list chosen here":
@@ -308,11 +308,10 @@ const IT = {
   "All decks are playing: drag the track onto one to load it there":
     "Tutti i deck stanno suonando: trascina la traccia su uno per caricarla lì",
   "Move left": "Sposta a sinistra", "Move right": "Sposta a destra", "pause": "pausa", "unlinked": "scollegato",
-  "list": "lista", "no player receives the list: click a player to turn on “● list”":
-    "nessun lettore riceve la lista: clicca su un lettore per attivare “● lista”",
   "Waiting for players…": "In attesa dei lettori…",
   "Suggested": "Suggeriti", "Why": "Perché", "For": "Per",
-  "Load a track on a player to get suggestions": "Carica un brano su un lettore per avere suggerimenti",
+  "Press ✦ Suggest on a deck to get tracks to play after its track": "Premi ✦ Suggerisci su un deck per avere brani da mettere dopo il suo",
+  "Suggest": "Suggerisci", "Suggest tracks to play after this one": "Suggerisci brani da mettere dopo questo",
   "asking {s}…": "chiedo a {s}…", "{s} unreachable: cache and library only": "{s} non raggiungibile: solo cache e libreria",
 };
 const L = (s, v = {}) => ((LANG === "it" && IT[s]) || s).replace(/\{(\w+)\}/g, (_, k) => v[k]);
@@ -348,18 +347,18 @@ header h1 span { color: var(--dim); font-weight: 400; }
 header h1 a.np { color: var(--dim); font-weight: 400; font-size: 12px; text-decoration: none; margin-left: 8px;
                  border: 1px solid var(--line); border-radius: 10px; padding: 1px 8px; }
 header h1 a.np:hover { color: var(--text); border-color: var(--dim); }
-#players { display: flex; gap: 10px; margin-left: auto; }
-.player { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
-          background: var(--panel2); border: 1px solid var(--line); min-width: 240px; user-select: none; }
+#players { display: flex; gap: 10px; flex: 1; min-width: 0; }
+.player { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: 8px; cursor: pointer;
+          background: var(--panel2); border: 1px solid var(--line); flex: 1 1 0; min-width: 0; user-select: none; }
 .player.target { border-color: var(--pc); box-shadow: 0 0 0 1px var(--pc) inset; }
 .player .num { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 700;
                background: var(--pc); color: #111; flex: none; }
-.player .info { display: flex; flex-direction: column; min-width: 0; }
+.player .info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.player .artist { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player button.sug { flex: none; margin-left: auto; padding: 4px 10px; }
 .player .state { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); }
 .player .state.play { color: var(--p3); }
-.player .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
-.player .send { font-size: 11px; color: var(--dim); margin-left: auto; }
-.player.target .send { color: var(--pc); }
+.player .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .notarget{align-self:center;color:#f5b041;font-weight:600;padding:0 12px}
 .noplayer { color: var(--dim); }
 #filters { grid-column: 2; display: flex; gap: 8px; align-items: center; padding: 8px 12px; flex-wrap: wrap;
@@ -413,7 +412,7 @@ td.why { color: var(--dim); font-size: 12px; max-width: 260px; white-space: nowr
 td.cover { width: 40px; padding: 2px 4px 2px 0; }
 td.cover img { width: 30px; height: 30px; border-radius: 3px; object-fit: cover; display: block; background: var(--panel2); }
 tbody tr[draggable] { cursor: grab; }
-.player img.cover { width: 42px; height: 42px; border-radius: 4px; object-fit: cover; flex: none; background: var(--panel); }
+.player img.cover { width: 52px; height: 52px; border-radius: 4px; object-fit: cover; flex: none; background: var(--panel); }
 .player.drop { border-color: var(--p3); box-shadow: 0 0 0 2px var(--p3) inset; }
 .player.drop.busy { border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn) inset; }
 .player .move { display: flex; flex-direction: column; gap: 2px; visibility: hidden; }
@@ -463,7 +462,7 @@ const COLS = [
   {k: "why", t: L("Why"), cls: "why", suggest: true},
 ];
 const cols = () => COLS.filter(c => !c.suggest || src.kind === "suggest");
-let SUG = {seed: null, items: [], lastfm: "idle"}, sugTimer = null, sugLoads = "", byPath = new Map();
+let SUG = {seed: null, items: [], lastfm: "idle"}, sugTimer = null, sugPath = "", byPath = new Map();
 let LIB = null, byId = new Map(), view = [], players = [];
 // one list for all the linked decks, with one cursor (the server keeps the decks' cursors together)
 const decks = () => players.filter(p => p.linked);
@@ -736,8 +735,8 @@ function renderPlayers() {
   const list = [...players].sort((a, b) => pos(a.player) - pos(b.player));
   el.innerHTML = list.map(p => {
     const b = p.browser, mine = playerOnView(p);
-    const where = b ? (mine ? L("follows this list · {i}/{n}", {i: b.index + 1, n: b.count}) :
-                      (b.source ? `${b.pinned ? L("PC list") : L("on the player")}: ${b.source}` : "")) : "";
+    const where = b && !mine && b.source ? `${b.pinned ? L("PC list") : L("on the player")}: ${b.source}` : "";
+    const t = p.track || {};
     return `<div class="player${mine ? " target" : ""}" data-p="${p.player}" style="--pc:${pcolor(p.player)}"
               title="${L("Drop a track here to load it · click: bring this deck back to the list chosen here")}">
       <div class="move"><button data-move="-1" title="${L("Move left")}">◀</button>
@@ -745,9 +744,10 @@ function renderPlayers() {
       <div class="num">${p.player}</div>
       <img class="cover" src="${p.loaded ? coverUrl(p.loaded) : "data:,"}" alt="" ${p.loaded ? "" : 'style="visibility:hidden"'}>
       <div class="info"><span class="state ${p.state_name}">${L(p.state_name)}${p.linked ? "" : " · " + L("unlinked")}</span>
-        <span class="title">${esc(p.title || "—")}</span>
-        <span class="state">${esc(where)}</span></div>
-      <span class="send">${mine ? "● " + L("list") : "○"}</span></div>`;
+        <span class="title">${esc(t.title || p.title || "—")}</span>
+        <span class="artist">${esc([t.artist, t.bpm && Math.round(t.bpm) + " BPM", t.key].filter(Boolean).join(" · "))}</span>
+        ${where ? `<span class="state">${esc(where)}</span>` : ""}</div>
+      ${p.loaded ? `<button class="sug" data-sug="${p.player}" title="${L("Suggest tracks to play after this one")}">✦ ${L("Suggest")}</button>` : ""}</div>`;
   }).join("");
 }
 function movePlayer(n, d) {
@@ -776,6 +776,8 @@ $("players").addEventListener("drop", e => {
   if (p) loadOn(p, dragTrack);
 });
 $("players").addEventListener("click", e => {
+  const sg = e.target.closest("[data-sug]");
+  if (sg) { const p = players.find(p => p.player === Number(sg.dataset.sug)); if (p?.loaded) askSuggest(p.loaded); return; }
   const mv = e.target.closest("[data-move]");
   if (mv) { movePlayer(Number(mv.closest(".player").dataset.p), Number(mv.dataset.move)); return; }
   const el = e.target.closest(".player"); if (!el) return;
@@ -786,8 +788,6 @@ let lastPlayers = "", lastCursor = "", lastDecks = "";
 async function pollPlayers() {
   try { players = await api("/api/players"); } catch { players = []; }
   if (decks().map(p => p.player).join() !== lastDecks) { lastDecks = decks().map(p => p.player).join(); schedulePush(); }
-  const loads = players.map(p => p.loaded || "").join("|");
-  if (loads !== sugLoads) { sugLoads = loads; loadSuggest(); }  // a track was loaded: new suggestions
   const s = JSON.stringify(players);
   if (s !== lastPlayers) {
     lastPlayers = s; renderPlayers(); renderRows();
@@ -803,9 +803,19 @@ async function pollPlayers() {
 }
 
 // ---- suggestions -------------------------------------------------------
+// on request only (✦ on a deck), so the list stays put while you explore it
+function askSuggest(path) {
+  sugPath = path; SUG = {seed: null, items: [], lastfm: "fetching"};
+  src = {kind: "suggest", id: null, name: L("Suggested")};
+  renderSources(); refresh(false); loadSuggest();
+}
 async function loadSuggest() {
   clearTimeout(sugTimer);
-  try { SUG = await api("/api/suggest?n=30"); } catch { return; }
+  if (!sugPath) return;
+  const asked = sugPath;
+  let r; try { r = await api("/api/suggest?n=30&path=" + encodeURIComponent(asked)); } catch { return; }
+  if (asked !== sugPath) return;  // a newer request
+  SUG = r;
   const n = document.querySelector('.src[data-kind="suggest"] .n');
   if (n) n.textContent = SUG.items.length;
   if (src.kind === "suggest") refresh(SUG.lastfm !== "fetching"); else renderSugbar();
@@ -815,7 +825,7 @@ function renderSugbar() {
   $("sugbar").classList.toggle("on", src.kind === "suggest");
   const s = SUG.seed;
   $("sugSeed").innerHTML = s ? `${L("For")}: <b>${esc(s.title)}</b> — ${esc(s.artist)}${s.bpm ? " · " + s.bpm + " BPM" : ""}${s.key ? " · " + esc(s.key) : ""}`
-                             : L("Load a track on a player to get suggestions");
+                             : (SUG.lastfm === "fetching" ? "" : L("Press ✦ Suggest on a deck to get tracks to play after its track"));
   const src_ = SUG.source || "ListenBrainz";
   $("sugState").textContent = {fetching: L("asking {s}…", {s: src_}), offline: L("{s} unreachable: cache and library only", {s: src_}),
     ok: "", idle: ""}[SUG.lastfm] || "";

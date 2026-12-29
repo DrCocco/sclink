@@ -103,10 +103,11 @@ The UI is in English, or Italian if your browser asks for it (`?lang=en` / `?lan
 
 ### Suggestions
 
-**✦ Suggested** in the sidebar lists tracks from your library to play after the one loaded last, each with the
-reason: similar on Last.fm, next to it in one of your playlists (history included), BPM and harmonically
-compatible key (Camelot). Tracks already loaded are left out. While **✦ Suggested** is open, the list is on
-the decks too, and it is renewed when a track is loaded.
+**✦ Suggested** in the sidebar lists tracks from your library to play after a deck's track, each with the
+reason: similar according to ListenBrainz (or Last.fm), next to it in one of your playlists (history included), BPM and harmonically
+compatible key (Camelot). Tracks already loaded are left out. They are made on request: press **✦ Suggest** on a
+deck's card and the list is made for the track on that deck, shown here and sent to the decks. It stays as it is
+while you explore it, until you press ✦ again.
 
 Similar tracks and artists come from [ListenBrainz](https://listenbrainz.org) (free, no account): artist and title
 of the tracks you load are sent to it. Coverage is good for well-known music and thinner for underground releases,
