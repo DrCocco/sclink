@@ -128,7 +128,9 @@ sclink suggest-cache --root ~/Music
 
 ![Now playing page with both decks](docs/images/nowplaying-duo.png)
 
-For OBS, add a *Browser* source (1920×1080) with, for example:
+The easy way to set it up: open <http://localhost:8477/nowplaying?setup=1> (or **⚙ OBS** in the web UI), choose
+layout, background, decks, size and language with a live preview, and copy the address. By hand, add a *Browser*
+source (1920×1080) to OBS with, for example:
 
 ```
 http://localhost:8477/nowplaying?layout=live&bg=transparent&players=1,2
