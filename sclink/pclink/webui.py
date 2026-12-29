@@ -9,6 +9,8 @@ API (JSON):
   POST /api/load             {player, path, force}                      load a track
   POST /api/reload-library   re-read the Mixxx database
   GET  /nowplaying           "now playing" overlay of the players (OBS browser source; ?bg=transparent, ?layout=)
+  GET  /nowplaying?setup=1   page that builds the overlay's address, with a preview
+  GET  /api/lan              whether --ui-lan is on, and this computer's addresses
   GET  /api/suggest[?path=]  tracks to play after `path` (default: the track loaded last), with the reasons
   GET  /api/cover?path=...   cover art: embedded in the file, else Engine's .DDJMEMO artwork, else cover.jpg
 """
@@ -219,7 +221,12 @@ def _handle(srv, method: str, path: str, query: dict, body: bytes):
     if method == "GET" and path in ("/", "/index.html"):
         return 200, "text/html; charset=utf-8", PAGE.encode()
     if method == "GET" and path in ("/nowplaying", "/nowplaying.html"):
-        return 200, "text/html; charset=utf-8", NOWPLAYING.encode()
+        # ?setup=1: the page that builds the address of the overlay (also shared with --ui-lan, like /nowplaying)
+        return 200, "text/html; charset=utf-8", (NPSETUP if "setup" in query else NOWPLAYING).encode()
+    if method == "GET" and path == "/api/lan":
+        from .server import _lan_addresses
+        lan = bool(getattr(srv, "ui_lan", False))
+        return _json({"lan": lan, "port": getattr(srv, "ui_port", 0), "ips": _lan_addresses() if lan else []})
     if method == "GET" and path == "/api/library":
         return _json(library_json(srv))
     if method == "GET" and path == "/api/players":
@@ -286,7 +293,8 @@ I18N_JS = r"""
 // i18n: English in the code, Italian when the browser asks for it (or ?lang=it)
 const LANG = (new URLSearchParams(location.search).get("lang") || navigator.language || "en").slice(0, 2);
 const IT = {
-  "Now playing page (also for OBS)": "Pagina now playing (anche per OBS)", "no player linked": "nessun lettore collegato",
+  "Now playing page (also for OBS)": "Pagina now playing (anche per OBS)",
+  "Choose the now playing options and get the address for OBS": "Scegli le opzioni del now playing e copia l'indirizzo per OBS", "no player linked": "nessun lettore collegato",
   "Search title, artist, album…": "Cerca titolo, artista, album…", "All genres": "Tutti i generi", "from": "da", "to": "a",
   "All keys": "Tutte le key", "Clear": "Azzera", "Re-read the Mixxx database": "Rilegge il database di Mixxx",
   "Title": "Titolo", "Artist": "Artista", "Genre": "Genere", "Time": "Durata", "Played": "Suonata",
@@ -429,7 +437,8 @@ tbody tr[draggable] { cursor: grab; }
 </head>
 <body>
 <header>
-  <h1>sclink <span>PC-Link</span> <a class="np" href="/nowplaying" target="_blank" data-lt="Now playing page (also for OBS)">▶ now playing</a></h1>
+  <h1>sclink <span>PC-Link</span> <a class="np" href="/nowplaying" target="_blank" data-lt="Now playing page (also for OBS)">▶ now playing</a>
+    <a class="np" href="/nowplaying?setup=1" target="_blank" data-lt="Choose the now playing options and get the address for OBS">⚙ OBS</a></h1>
   <div id="players"><span class="noplayer" data-l="no player linked">no player linked</span></div>
 </header>
 <aside><div id="sources"></div>
@@ -1030,5 +1039,216 @@ setInterval(poll, 1000);
 </html>
 """
 
+NPSETUP = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Now playing setup · PC-Link</title>
+<style>
+:root { --bg: #14161a; --panel: #1c1f24; --panel2: #23272d; --line: #2e333a; --text: #e8eaed; --dim: #8b929b;
+        --acc: #4fa3ff; font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); display: grid; grid-template-columns: 340px 1fr;
+       min-height: 100vh; }
+aside { background: var(--panel); border-right: 1px solid var(--line); padding: 18px; overflow: auto; }
+h1 { font-size: 16px; margin: 0 0 16px; } h1 span { color: var(--dim); font-weight: 400; }
+fieldset { border: 0; padding: 0; margin: 0 0 18px; }
+legend { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin-bottom: 8px; }
+.opt { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line);
+       border-radius: 8px; margin-bottom: 6px; cursor: pointer; background: var(--panel2); }
+.opt:has(input:checked) { border-color: var(--acc); box-shadow: 0 0 0 1px var(--acc) inset; }
+.opt small { display: block; color: var(--dim); margin-top: 2px; }
+.row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+.row label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+input[type=range] { flex: 1; }
+select, input[type=text], button { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; padding: 6px 8px; font: inherit; }
+button { cursor: pointer; } button:hover { border-color: var(--dim); }
+.deck { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px;
+        background: var(--panel2); }
+.deck button { padding: 0 6px; font-size: 11px; }
+.hint { color: var(--dim); font-size: 12px; line-height: 1.45; }
+main { display: flex; flex-direction: column; padding: 18px; gap: 14px; min-width: 0; }
+.url { display: flex; gap: 8px; } .url input { flex: 1; font-family: ui-monospace, monospace; font-size: 13px; }
+#box { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; border: 1px solid var(--line);
+       background: #0c0d10; }
+#box.checker { background: repeating-conic-gradient(#2a2d33 0 25%, #1f2227 0 50%) 0 0 / 24px 24px; }
+#box iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; background: transparent; }
+.obs { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+.obs b { color: var(--text); }
+.toast { position: fixed; bottom: 18px; right: 18px; background: var(--acc); color: #111; padding: 8px 14px;
+         border-radius: 8px; font-weight: 600; opacity: 0; transition: opacity .2s; }
+.toast.on { opacity: 1; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Now playing <span data-l="setup">setup</span></h1>
+  <fieldset><legend data-l="Layout">Layout</legend>
+    <label class="opt"><input type="radio" name="layout" value="duo" checked><div><span data-l="Both decks">Both decks</span>
+      <small data-l="Cards side by side, for a full-screen scene">Cards side by side, for a full-screen scene</small></div></label>
+    <label class="opt"><input type="radio" name="layout" value="live"><div><span data-l="On air">On air</span>
+      <small data-l="Lower third with the track playing now only">Lower third with the track playing now only</small></div></label>
+    <label class="opt"><input type="radio" name="layout" value="strip"><div><span data-l="Strip">Strip</span>
+      <small data-l="Compact bar with both decks, over the camera">Compact bar with both decks, over the camera</small></div></label>
+  </fieldset>
+  <fieldset><legend data-l="Background">Background</legend>
+    <div class="row"><label><input type="radio" name="bg" value="transparent" checked> <span data-l="Transparent (OBS)">Transparent (OBS)</span></label>
+      <label><input type="radio" name="bg" value=""> <span data-l="Dark">Dark</span></label></div>
+  </fieldset>
+  <fieldset><legend data-l="Decks">Decks</legend>
+    <div id="decks" class="row" style="flex-wrap:wrap"></div>
+    <div class="hint" data-l="Untick a deck to hide it; ◀ ▶ change the order. All unticked or none linked: every deck, in the order of the main page.">Untick a deck to hide it; ◀ ▶ change the order.</div>
+  </fieldset>
+  <fieldset><legend data-l="Show">Show</legend>
+    <div class="row"><label><input type="checkbox" id="meta" checked> <span data-l="BPM, key, genre">BPM, key, genre</span></label></div>
+    <div class="row"><label><input type="checkbox" id="time" checked> <span data-l="Play time">Play time</span></label></div>
+  </fieldset>
+  <fieldset><legend data-l="Size">Size</legend>
+    <div class="row"><input type="range" id="scale" min="0.5" max="2" step="0.05" value="1"><span id="scaleV">100%</span></div>
+  </fieldset>
+  <fieldset><legend data-l="Language">Language</legend>
+    <select id="lang"><option value="">Auto</option><option value="en">English</option><option value="it">Italiano</option></select>
+  </fieldset>
+  <fieldset><legend data-l="Address">Address</legend>
+    <select id="host"></select>
+    <div class="hint" id="hostHint"></div>
+  </fieldset>
+</aside>
+<main>
+  <div class="url"><input type="text" id="url" readonly><button id="copy" data-l="Copy">Copy</button>
+    <button id="open" data-l="Open">Open</button></div>
+  <div class="row"><span class="hint" data-l="Preview at">Preview at</span>
+    <select id="res"><option value="1920x1080">1920 × 1080</option><option value="1280x720">1280 × 720</option>
+      <option value="2560x1440">2560 × 1440</option></select></div>
+  <div id="box"><iframe id="pv"></iframe></div>
+  <div class="obs hint" id="obs"></div>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+/*I18N*/
+const $ = id => document.getElementById(id);
+const IT2 = {
+  "setup": "impostazioni", "Layout": "Layout", "Both decks": "Entrambi i deck",
+  "Cards side by side, for a full-screen scene": "Schede affiancate, per una scena a tutto schermo",
+  "On air": "In onda", "Lower third with the track playing now only": "Banda in basso con solo il brano in onda",
+  "Strip": "Striscia", "Compact bar with both decks, over the camera": "Barra compatta con entrambi i deck, sopra la camera",
+  "Background": "Sfondo", "Transparent (OBS)": "Trasparente (OBS)", "Dark": "Scuro", "Decks": "Deck",
+  "Untick a deck to hide it; ◀ ▶ change the order. All unticked or none linked: every deck, in the order of the main page.":
+    "Togli la spunta per nascondere un deck; ◀ ▶ cambiano l'ordine. Nessuna spunta o nessun deck collegato: tutti, nell'ordine della pagina principale.",
+  "Show": "Mostra", "BPM, key, genre": "BPM, tonalità, genere", "Play time": "Tempo di riproduzione", "Size": "Dimensione",
+  "Language": "Lingua", "Address": "Indirizzo", "Copy": "Copia", "Open": "Apri", "Preview at": "Anteprima a",
+  "Copied": "Copiato", "this computer": "questo computer",
+  "For OBS on this computer.": "Per OBS su questo computer.",
+  "For OBS on another computer: it opens this address over the network.": "Per OBS su un altro computer: apre questo indirizzo dalla rete.",
+  "Only this computer: start the server with --ui-lan to reach this page from the OBS computer.":
+    "Solo questo computer: avvia il server con --ui-lan per aprire la pagina dal computer di OBS.",
+  "In OBS: Sources → + → Browser, URL as above, width {w} and height {h}. Tick “Refresh browser when scene becomes active” if the page looks stuck.":
+    "In OBS: Fonti → + → Browser, URL come sopra, larghezza {w} e altezza {h}. Spunta “Aggiorna il browser quando la scena diventa attiva” se la pagina sembra ferma.",
+  "no deck linked": "nessun deck collegato",
+};
+Object.assign(IT, IT2);
+for (const el of document.querySelectorAll("[data-l]")) el.textContent = L(el.dataset.l);
+
+const SAVE = JSON.parse(localStorage.npSetup || "{}");
+let decks = SAVE.decks || [];  // [{n, on}]
+const pcolor = n => ["#4fa3ff", "#ff6b8a", "#6ad48a", "#c58cff"][(n - 1) % 4];
+
+function setForm() {
+  for (const k of ["layout", "bg"]) if (k in SAVE)
+    for (const r of document.querySelectorAll(`input[name=${k}]`)) r.checked = r.value === SAVE[k];
+  if ("meta" in SAVE) $("meta").checked = SAVE.meta;
+  if ("time" in SAVE) $("time").checked = SAVE.time;
+  if (SAVE.scale) $("scale").value = SAVE.scale;
+  if (SAVE.lang) $("lang").value = SAVE.lang;
+  if (SAVE.res) $("res").value = SAVE.res;
+}
+const val = name => document.querySelector(`input[name=${name}]:checked`).value;
+
+function renderDecks() {
+  $("decks").innerHTML = decks.length ? decks.map((d, i) => `<span class="deck" style="border-color:${d.on ? pcolor(d.n) : ""}">
+      <button data-mv="${i}" data-d="-1">◀</button>
+      <label><input type="checkbox" data-on="${i}" ${d.on ? "checked" : ""}> ${d.n}</label>
+      <button data-mv="${i}" data-d="1">▶</button></span>`).join("")
+    : `<span class="hint">${L("no deck linked")}</span>`;
+}
+$("decks").addEventListener("click", e => {
+  const b = e.target.closest("[data-mv]"); if (!b) return;
+  const i = Number(b.dataset.mv), j = i + Number(b.dataset.d);
+  if (j < 0 || j >= decks.length) return;
+  [decks[i], decks[j]] = [decks[j], decks[i]]; renderDecks(); update();
+});
+$("decks").addEventListener("change", e => {
+  const c = e.target.closest("[data-on]"); if (!c) return;
+  decks[Number(c.dataset.on)].on = c.checked; renderDecks(); update();
+});
+
+function url() {
+  const q = new URLSearchParams();
+  const layout = val("layout"); if (layout !== "duo") q.set("layout", layout);
+  if (val("bg")) q.set("bg", "transparent");
+  const on = decks.filter(d => d.on).map(d => d.n);
+  if (on.length && on.length < decks.length || on.length && on.join() !== decks.map(d => d.n).sort((a, b) => a - b).join())
+    q.set("players", on.join(","));
+  if (!$("meta").checked) q.set("meta", "0");
+  if (!$("time").checked) q.set("time", "0");
+  if (Number($("scale").value) !== 1) q.set("scale", $("scale").value);
+  if ($("lang").value) q.set("lang", $("lang").value);
+  const s = q.toString().replace(/%2C/g, ",");
+  return "/nowplaying" + (s ? "?" + s : "");
+}
+
+let lastSrc = "";
+function update() {
+  $("scaleV").textContent = Math.round($("scale").value * 100) + "%";
+  const path = url();
+  $("url").value = $("host").value + path;
+  const [w, h] = $("res").value.split("x").map(Number);
+  const pv = $("pv"); pv.style.width = w + "px"; pv.style.height = h + "px";
+  pv.style.transform = `scale(${$("box").clientWidth / w})`;
+  $("box").style.aspectRatio = `${w} / ${h}`;
+  $("box").classList.toggle("checker", !!val("bg"));
+  if (path !== lastSrc) { lastSrc = path; pv.src = path; }
+  $("obs").textContent = L("In OBS: Sources → + → Browser, URL as above, width {w} and height {h}. Tick “Refresh browser when scene becomes active” if the page looks stuck.", {w, h});
+  const local = /^(localhost|127\.|\[::1\])/.test(location.host);
+  $("hostHint").textContent = $("host").selectedIndex > 0 || !local ? L("For OBS on another computer: it opens this address over the network.")
+    : (HOSTS.length > 1 ? L("For OBS on this computer.") : L("Only this computer: start the server with --ui-lan to reach this page from the OBS computer."));
+  localStorage.npSetup = JSON.stringify({layout: val("layout"), bg: val("bg"), meta: $("meta").checked, time: $("time").checked,
+    scale: $("scale").value, lang: $("lang").value, res: $("res").value, decks, host: $("host").value});
+}
+
+let HOSTS = [location.origin];
+async function init() {
+  setForm();
+  try {
+    const net = await (await fetch("/api/lan")).json();  // only on this computer; elsewhere location is the LAN address
+    if (net.lan) HOSTS = [location.origin, ...net.ips.map(ip => `http://${ip}:${net.port}`)];
+  } catch {}
+  $("host").innerHTML = HOSTS.map((h, i) => `<option value="${h}">${h}${i === 0 && /localhost|127\./.test(h) ? " (" + L("this computer") + ")" : ""}</option>`).join("");
+  if (SAVE.host && HOSTS.includes(SAVE.host)) $("host").value = SAVE.host;
+  try {
+    const ps = await (await fetch("/api/players")).json();
+    const known = new Set(decks.map(d => d.n));
+    for (const p of ps) if (!known.has(p.player)) decks.push({n: p.player, on: true});
+  } catch {}
+  renderDecks(); update();
+}
+for (const el of document.querySelectorAll("aside input, aside select, #res")) el.addEventListener("input", update);
+addEventListener("resize", update);
+function toast(t) { $("toast").textContent = t; $("toast").classList.add("on"); setTimeout(() => $("toast").classList.remove("on"), 1400); }
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("url").value); }
+  catch { $("url").select(); document.execCommand("copy"); }
+  toast(L("Copied"));
+};
+$("open").onclick = () => window.open(url(), "_blank");
+init();
+</script>
+</body>
+</html>
+"""
+
 PAGE = PAGE.replace("/*I18N*/", I18N_JS)
 NOWPLAYING = NOWPLAYING.replace("/*I18N*/", I18N_JS)
+NPSETUP = NPSETUP.replace("/*I18N*/", I18N_JS)
