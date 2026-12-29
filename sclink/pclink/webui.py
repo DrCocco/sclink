@@ -303,6 +303,10 @@ const IT = {
   "follows this list · {i}/{n}": "segue questa lista · {i}/{n}", "PC list": "lista PC", "on the player": "dal lettore",
   "Click: the list chosen here goes to this player · drop a track here to load it":
     "Clic: la lista scelta qui va su questo lettore · trascina qui una traccia per caricarla",
+  "Drop a track here to load it · click: bring this deck back to the list chosen here":
+    "Trascina qui una traccia per caricarla · clic: riporta questo deck sulla lista scelta qui",
+  "All decks are playing: drag the track onto one to load it there":
+    "Tutti i deck stanno suonando: trascina la traccia su uno per caricarla lì",
   "Move left": "Sposta a sinistra", "Move right": "Sposta a destra", "pause": "pausa", "unlinked": "scollegato",
   "list": "lista", "no player receives the list: click a player to turn on “● list”":
     "nessun lettore riceve la lista: clicca su un lettore per attivare “● lista”",
@@ -461,7 +465,9 @@ const COLS = [
 ];
 const cols = () => COLS.filter(c => !c.suggest || src.kind === "suggest");
 let SUG = {seed: null, items: [], lastfm: "idle"}, sugTimer = null, sugLoads = "", byPath = new Map();
-let LIB = null, byId = new Map(), view = [], players = [], targets = new Set(JSON.parse(localStorage.targets || "[]"));
+let LIB = null, byId = new Map(), view = [], players = [];
+// one list for all the linked decks, with one cursor (the server keeps the decks' cursors together)
+const decks = () => players.filter(p => p.linked);
 let src = {kind: "all", id: null, name: L("All tracks")};
 let sort = JSON.parse(localStorage.sort || '{"k": null, "dir": 1}');
 let openDirs = new Set(JSON.parse(localStorage.openDirs || "[]"));
@@ -610,7 +616,7 @@ function schedulePush() {
   pushTimer = setTimeout(pushView, 250);
 }
 async function pushView() {
-  const tg = players.filter(p => targets.has(p.player)).map(p => p.player);
+  const tg = decks().map(p => p.player);
   if (!tg.length) return;
   const paths = view.map(t => t.path), key = tg.join(",") + "|" + viewName() + "|" + paths.join("\n");
   if (key === lastPushed) return;
@@ -668,8 +674,8 @@ function renderRows() {
 $("rows").addEventListener("click", e => {
   const tr = e.target.closest("tr"); if (!tr) return;
   const i = Number(tr.dataset.i);
-  if (players.length && !players.some(p => targets.has(p.player))) toast(L("No player active: click a player at the top to send it the list"));
-  for (const p of players.filter(p => targets.has(p.player) && playerOnView(p))) api("/api/cursor", {player: p.player, index: i});
+  const p = decks().find(playerOnView);  // the server moves the other decks on this list too
+  if (p) api("/api/cursor", {player: p.player, index: i});
   setTimeout(pollPlayers, 100);
 });
 function preview(t) {
@@ -684,7 +690,7 @@ $("rows").addEventListener("mouseover", e => {
   const tr = e.target.closest("tr"); if (tr) preview(view[Number(tr.dataset.i)]);
 });
 $("rows").addEventListener("mouseleave", () => {
-  const p = players.find(p => targets.has(p.player) && playerOnView(p));
+  const p = decks().find(playerOnView);
   if (p) preview(view[p.browser.index]);
 });
 let dragTrack = null;
@@ -714,9 +720,12 @@ async function loadOn(p, t) {
 $("rows").addEventListener("dblclick", async e => {
   const tr = e.target.closest("tr"); if (!tr) return;
   const t = view[Number(tr.dataset.i)];
-  const tg = players.filter(p => targets.has(p.player));
-  if (!tg.length) return toast(L("Choose a player at the top first"));
-  for (const p of tg) await loadOn(p, t);
+  // the free deck: not playing, leftmost first
+  const pos = n => { const i = order.indexOf(n); return i < 0 ? 100 + n : i; };
+  const free = decks().filter(p => p.state_name !== "play").sort((a, b) => pos(a.player) - pos(b.player));
+  if (!players.length) return toast(L("no player linked"));
+  if (!free.length) return toast(L("All decks are playing: drag the track onto one to load it there"));
+  await loadOn(free[0], t);
 });
 
 // ---- players ------------------------------------------------------------
@@ -729,8 +738,8 @@ function renderPlayers() {
     const b = p.browser, mine = playerOnView(p);
     const where = b ? (mine ? L("follows this list · {i}/{n}", {i: b.index + 1, n: b.count}) :
                       (b.source ? `${b.pinned ? L("PC list") : L("on the player")}: ${b.source}` : "")) : "";
-    return `<div class="player${targets.has(p.player) ? " target" : ""}" data-p="${p.player}" style="--pc:${pcolor(p.player)}"
-              title="${L("Click: the list chosen here goes to this player · drop a track here to load it")}">
+    return `<div class="player${mine ? " target" : ""}" data-p="${p.player}" style="--pc:${pcolor(p.player)}"
+              title="${L("Drop a track here to load it · click: bring this deck back to the list chosen here")}">
       <div class="move"><button data-move="-1" title="${L("Move left")}">◀</button>
         <button data-move="1" title="${L("Move right")}">▶</button></div>
       <div class="num">${p.player}</div>
@@ -738,9 +747,8 @@ function renderPlayers() {
       <div class="info"><span class="state ${p.state_name}">${L(p.state_name)}${p.linked ? "" : " · " + L("unlinked")}</span>
         <span class="title">${esc(p.title || "—")}</span>
         <span class="state">${esc(where)}</span></div>
-      <span class="send">${targets.has(p.player) ? "● " + L("list") : "○"}</span></div>`;
-  }).join("") + (players.some(p => targets.has(p.player)) ? "" :
-    `<span class="notarget">⚠ ${L("no player receives the list: click a player to turn on “● list”")}</span>`);
+      <span class="send">${mine ? "● " + L("list") : "○"}</span></div>`;
+  }).join("");
 }
 function movePlayer(n, d) {
   const cur = [...document.querySelectorAll("#players .player")].map(el => Number(el.dataset.p));
@@ -771,24 +779,19 @@ $("players").addEventListener("click", e => {
   const mv = e.target.closest("[data-move]");
   if (mv) { movePlayer(Number(mv.closest(".player").dataset.p), Number(mv.dataset.move)); return; }
   const el = e.target.closest(".player"); if (!el) return;
-  const n = Number(el.dataset.p);
-  targets.has(n) ? targets.delete(n) : targets.add(n);
-  localStorage.targets = JSON.stringify([...targets]);
-  lastPushed = ""; renderPlayers(); schedulePush();
+  lastPushed = ""; pushView();  // a deck that went to its own menu gets the list again
 });
 
-let lastPlayers = "", lastCursor = "";
+let lastPlayers = "", lastCursor = "", lastDecks = "";
 async function pollPlayers() {
   try { players = await api("/api/players"); } catch { players = []; }
-  if (players.length && !players.some(p => targets.has(p.player)) && !localStorage.targets) {
-    targets.add(players[0].player); localStorage.targets = JSON.stringify([...targets]); schedulePush();
-  }
+  if (decks().map(p => p.player).join() !== lastDecks) { lastDecks = decks().map(p => p.player).join(); schedulePush(); }
   const loads = players.map(p => p.loaded || "").join("|");
   if (loads !== sugLoads) { sugLoads = loads; loadSuggest(); }  // a track was loaded: new suggestions
   const s = JSON.stringify(players);
   if (s !== lastPlayers) {
     lastPlayers = s; renderPlayers(); renderRows();
-    const p = players.find(p => targets.has(p.player) && playerOnView(p));
+    const p = decks().find(playerOnView);
     // follow the cursor only when it moves (knob, click), so the table can be scrolled freely
     const cursor = p ? `${p.browser.source}|${p.browser.index}` : "";
     if (p && cursor !== lastCursor) {

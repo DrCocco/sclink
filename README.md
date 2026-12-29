@@ -92,9 +92,10 @@ To start the server at login, use the systemd user unit in [`contrib/sclink-pcli
 
 Open <http://localhost:8477> while the server runs (localhost only; `--ui-port 0` turns it off).
 
-- Click a player card so that it shows **● list**: the list you choose on the left (playlist, crate, folder) and the
-  filters (search, genre, BPM range, key) are sent to that player. Scroll it with the knob; the current row is highlighted.
-- Click a row to move the player's cursor there; double-click or drag a row onto a player card to load the track.
+- The list you choose on the left (playlist, crate, folder) and the filters (search, genre, BPM range, key) go to
+  every linked deck, with **one cursor**: turn the knob of any deck, or click a row, and the cursor moves on all of
+  them. A deck that leaves the list for its own menu is independent until you click its card.
+- Double-click a row to load the track on the free deck (the one not playing), or drag it onto a deck's card.
   A playing deck is never changed without asking.
 - ◀ ▶ on the cards put the players in the order they stand on your desk.
 
