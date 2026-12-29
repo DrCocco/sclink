@@ -1,0 +1,93 @@
+import sqlite3
+import struct
+
+import numpy as np
+import pytest
+
+from sclink import memogen
+from sclink.egi.memo import Memo
+from sclink.mixxx.beats import encode_beatgrid
+
+
+def test_memo_roundtrip_in_engine_order():
+    m = Memo(cue=21, hotcues=[100, None, None, None, None, None, None, 900], loop=(450, 900), bpm=128.0,
+             beats=[21, 442, 864], beats_bpm10=[1280, 1280, 1281], waveform=bytes(range(256)) * 4,
+             waveform_color=b"\x01" * 3072, artwork_jpeg=b"\xff\xd8jpeg")
+    data = m.to_bytes()
+    assert data[:4] == b"MEMO" and struct.unpack_from("<I", data, 4)[0] == len(data) - 8
+    r = Memo.parse(data)
+    assert list(r.chunks)[:3] == ["CUEP", "H1PT", "H2PT"] and list(r.chunks)[-3:] == ["BEAT", "DPIC", "WVCL"]
+    assert (r.cue, r.hotcues[0], r.hotcues[1], r.hotcues[7], r.loop) == (21, 100, None, 900, (450, 900))
+    assert r.beats == [21, 442, 864] and r.beats_bpm10 == [1280, 1280, 1281]
+    assert struct.unpack("<i", r.chunks["CUEB"])[0] == 1280 and struct.unpack("<i", r.chunks["H8PB"])[0] == 1281
+    assert struct.unpack("<i", r.chunks["H2PB"])[0] == -1
+    assert r.waveform == m.waveform and r.waveform_color == m.waveform_color and r.artwork_jpeg == m.artwork_jpeg
+
+
+@pytest.mark.parametrize("first_sound, cue", [
+    (0.0, 0.1),     # silence-free start before the first beat: the first beat
+    (2.03, 2.1),    # sound 70 ms ahead of a beat: that beat
+    (2.12, 2.1),    # a little after: the same beat
+    (2.30, 2.6),    # off the grid (more than a quarter beat late): the next beat
+])
+def test_cue_on_the_beat_at_the_first_sound(first_sound, cue):
+    assert memogen.cue_beat(first_sound, 0.1, 0.5) == pytest.approx(cue)
+
+
+def test_beatmap_decoding():
+    def varint(n):
+        n &= (1 << 64) - 1
+        out = bytearray()
+        while True:
+            b, n = n & 0x7F, n >> 7
+            out.append(b | (0x80 if n else 0))
+            if not n:
+                return bytes(out)
+
+    def beat(frame, enabled=True):
+        body = b"\x08" + varint(frame) + (b"" if enabled else b"\x10\x00")
+        return b"\x0a" + bytes([len(body)]) + body
+
+    assert memogen.decode_beatmap(beat(44100) + beat(66150, enabled=False) + beat(88200)) == [44100, 88200]
+
+
+def test_analyse_finds_the_first_sound_and_the_bands():
+    sr = memogen.SR
+    x = np.zeros(sr * 4, np.float32)
+    t = np.arange(sr) / sr
+    x[sr * 2: sr * 3] = 0.5 * np.sin(2 * np.pi * 60 * t)  # 60 Hz from 2 s: lows only
+    a = memogen.analyse(x)
+    assert a.duration == pytest.approx(4.0)
+    assert a.first_sound == pytest.approx(2.0, abs=0.01)
+    col = np.frombuffer(a.waveform_color, np.uint8).reshape(3, 1024)
+    mid = 640  # a column inside the tone
+    assert col[0, mid] > 30 and col[1, mid] < col[0, mid] / 8 and col[2, mid] < col[0, mid] / 8
+    assert np.frombuffer(a.waveform, np.uint8)[mid] > 30 and np.frombuffer(a.waveform, np.uint8)[10] == 0
+
+
+def test_plan_takes_only_tracks_analysed_by_mixxx(tmp_path):
+    music = tmp_path / "music"
+    music.mkdir()
+    for n in ("analysed.mp3", "tag.mp3", "engine.mp3", "unknown.m4a", "notes.txt"):
+        (music / n).write_bytes(b"x")
+    (music / ".DDJMEMO").mkdir()
+    (music / ".DDJMEMO" / "engine.mmp").write_bytes(b"MEMO")
+    db = tmp_path / "mixxx.sqlite"
+    con = sqlite3.connect(db)
+    con.executescript("""CREATE TABLE track_locations (id INTEGER PRIMARY KEY, location TEXT);
+        CREATE TABLE library (id INTEGER PRIMARY KEY, location INTEGER, bpm REAL, beats BLOB, beats_version TEXT,
+                              beats_sub_version TEXT, samplerate INTEGER, mixxx_deleted INTEGER DEFAULT 0);
+        CREATE TABLE cues (id INTEGER PRIMARY KEY, track_id INTEGER, type INTEGER, position INTEGER, length INTEGER,
+                           hotcue INTEGER);""")
+    grid = encode_beatgrid(125.0, 4410)
+    for i, (n, sub) in enumerate((("analysed.mp3", "QM"), ("tag.mp3", ""), ("engine.mp3", "QM")), 1):
+        con.execute("INSERT INTO track_locations VALUES (?, ?)", (i, str(music / n)))
+        con.execute("INSERT INTO library VALUES (?, ?, 125, ?, 'BeatGrid-2.0', ?, 44100, 0)", (i, i, grid, sub))
+    con.execute("INSERT INTO cues VALUES (1, 1, 1, 88200, 0, 2)")  # hot cue 3 at 1 s
+    con.commit()
+    con.close()
+    jobs, st = memogen.plan([music], db)
+    assert [j.path.name for j in jobs] == ["analysed.mp3"]
+    assert jobs[0].grid == ("grid", 125.0, 0.1) and jobs[0].cues == [(1, 1.0, 0.0, 2)]
+    assert jobs[0].memo == music / ".DDJMEMO" / "analysed.mmp"
+    assert (st["have"], st["tag_bpm"], st["not_in_mixxx"]) == (1, 1, 1)

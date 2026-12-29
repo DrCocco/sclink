@@ -16,10 +16,10 @@ then chunks: char tag[4], u32 len, u8 data[len]
 | CUEB | 4 | BPM × 10 of the beat at the cue | `bpm10[i]` where `beat[i] == CUEP` |
 | H1PB…H8PB | 4 | BPM × 10 at each hot cue | |
 | LP1B, LP2B | 4 | BPM × 10 at loop in / out | |
-| WAVE | 1024 | overview waveform, one byte per column | |
+| WAVE | 1024 | overview waveform, one byte per column | ≈ 0.9 × (R + G + B) of WVCL |
 | BEAT | 4+4+8n | `f32 bpm, u32 n, u32 beat[n] (ticks), u32 bpm10[n]` | beat grid / tempo map |
 | DPIC | var | album art, JPEG | shown on the player display |
-| WVCL | 3072 | overview waveform colour, 1024 × RGB | |
+| WVCL | 3072 | overview waveform colour: **planar**, 1024 R then 1024 G then 1024 B | lows / mids / highs |
 
 Samples: `samples/ddjmemo/` (gitignored). In 400 random tracks from the Mac library only one had hot cues set.
 **Time unit: 1 tick = 1/900 s** (= 49 samples at 44.1 kHz, = 1/12 of a CD frame of 1/75 s). This is NOT ms.
@@ -53,4 +53,16 @@ Seen in real libraries: .mmp and .mac.
   after reloading. It reads `.DDJMEMO/<name>.mac` (looked up even when absent) before the audio.
 - Not tested yet: whether the player writes cues back to a `.mac` on a USB drive.
 
-TODO: how WAVE/WVCL are computed.
+## How WAVE / WVCL / CUEP are computed (fitted, 2026-12-29)
+Measured against Engine's own files (12 tracks for the fit, 25–60 for checks), audio decoded to mono at 22050 Hz and cut
+into 1024 equal columns:
+- **WVCL**: per column, the RMS level of three bands from the column's spectrum: R = 0–250 Hz × 171,
+  G = 250–4000 Hz × 167, B = 4000 Hz up × 435, clipped to 255. Correlation 0.97 / 0.93 / 0.92, median error ±3.
+  Files without WVCL (older Engine) scale WAVE so that the loudest column is 255.
+- **WAVE**: 0.9 × (R + G + B), correlation 0.997.
+- **CUEP** (when no cue was set): the first sound, where the level first gets within 50 dB of the loud parts
+  (99th percentile of 5.8 ms frames): median 1 ms from Engine's cue, which is usually ~28 ms before the first beat.
+- **DPIC**: JPEG, 240 pixels wide.
+
+`sclink memo` writes these files for tracks Engine never analysed, from Mixxx's beat grid (analyser grids only), with the cue on
+the beat at the first sound rather than the sound itself (`sclink/memogen.py`).

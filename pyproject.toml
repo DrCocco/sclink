@@ -15,6 +15,7 @@ classifiers = [
 requires-python = ">=3.11"
 dependencies = [
     "mutagen>=1.48.1",
+    "numpy>=2.4.6",
 ]
 
 [project.scripts]

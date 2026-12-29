@@ -94,6 +94,37 @@ class Memo:
         m.artwork_jpeg = chunks.get("DPIC", b"")
         return m
 
+    def to_bytes(self) -> bytes:
+        """The file, chunks in Engine's order (positions in ticks; unset = -1; *B chunks: BPM x 10 there)."""
+
+        def bpm10_at(t: int | None) -> int:
+            if t is None:
+                return UNSET
+            if self.beats and self.beats_bpm10:
+                import bisect
+                i = max(0, bisect.bisect_right(self.beats, t) - 1)
+                return self.beats_bpm10[i]
+            return round((self.bpm or 0) * 10) if self.bpm else UNSET
+
+        def i32(v: int | None) -> bytes:
+            return struct.pack("<i", UNSET if v is None else v)
+
+        hot = (list(self.hotcues) + [None] * 8)[:8]
+        out = [("CUEP", i32(self.cue))]
+        out += [(f"H{i + 1}PT", i32(h)) for i, h in enumerate(hot)]
+        out += [("LPP1", i32(self.loop[0])), ("LPP2", i32(self.loop[1])), ("CUEB", i32(bpm10_at(self.cue)))]
+        out += [(f"H{i + 1}PB", i32(bpm10_at(h))) for i, h in enumerate(hot)]
+        out += [("LP1B", i32(bpm10_at(self.loop[0]))), ("LP2B", i32(bpm10_at(self.loop[1])))]
+        out.append(("WAVE", self.waveform.ljust(1024, b"\0")[:1024]))
+        n = len(self.beats)
+        out.append(("BEAT", struct.pack(f"<fI{n}I{n}I", self.bpm or 0.0, n, *self.beats, *self.beats_bpm10)))
+        if self.artwork_jpeg:
+            out.append(("DPIC", self.artwork_jpeg))
+        if self.waveform_color:
+            out.append(("WVCL", self.waveform_color))
+        body = b"".join(t.encode("latin1") + struct.pack("<I", len(d)) + d for t, d in out)
+        return b"MEMO" + struct.pack("<I", len(body)) + body
+
     @classmethod
     def read(cls, path: str | Path) -> "Memo":
         return cls.parse(Path(path).read_bytes())

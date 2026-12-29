@@ -209,6 +209,59 @@ def cmd_suggest_cache(args) -> int:
     return 0
 
 
+def cmd_memo(args) -> int:
+    import os
+    import shutil
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    from . import memogen
+
+    if not shutil.which("ffmpeg"):
+        print("ffmpeg is needed (it decodes the audio for the waveform)", file=sys.stderr)
+        return 1
+    db = Path(args.mixxx_db).expanduser() if args.mixxx_db else Path.home() / ".mixxx" / "mixxxdb.sqlite"
+    reg = memogen.Registry(Path.home() / ".local" / "share" / "sclink" / "memos-written.json")
+    jobs, st = memogen.plan([Path(r).expanduser().resolve() for r in args.root], db,
+                            redo=reg.paths if args.redo else set(), match=args.match or "")
+    if args.limit:
+        jobs = jobs[: args.limit]
+    print(f"{st['tracks']} tracks: {st['have']} already have the analysis file, {st['todo']} can get one now")
+    skipped = st["tag_bpm"] + st["no_bpm"] + st["not_in_mixxx"]
+    if skipped:
+        print(f"{skipped} skipped, the player analyses them itself: not analysed by Mixxx "
+              f"({st['tag_bpm']} with a BPM from the tag only, {st['no_bpm']} without BPM, "
+              f"{st['not_in_mixxx']} not in Mixxx). Analyse them in Mixxx and run this again.")
+    if args.dry_run or not jobs:
+        for j in jobs[:20]:
+            print("  ", j.path)
+        if len(jobs) > 20:
+            print(f"   … and {len(jobs) - 20} more")
+        return 0
+    done = failed = 0
+    workers = args.jobs or max(1, (os.cpu_count() or 2) // 2)
+    try:
+        with ProcessPoolExecutor(workers) as ex:
+            futs = {ex.submit(memogen.write, j): j for j in jobs}
+            for f in as_completed(futs):
+                j = futs[f]
+                try:
+                    f.result()
+                    reg.add(j.memo)
+                    done += 1
+                except Exception as e:
+                    failed += 1
+                    print(f"\n{j.path}: {e}", file=sys.stderr)
+                print(f"\r{done + failed}/{len(jobs)}", end="", flush=True)
+                if done % 50 == 0:
+                    reg.save()
+    except KeyboardInterrupt:
+        print("\nstopped; run again to continue", file=sys.stderr)
+    finally:
+        reg.save()
+    print(f"\n{done} written, {failed} failed")
+    return 1 if failed else 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="sclink", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -271,6 +324,18 @@ def main(argv=None) -> int:
         {"cmd": "reload"})), 0)[1])
     st = plsub.add_parser("status", help="show linked players")
     st.set_defaults(func=cmd_pclink_status)
+
+    mm = sub.add_parser("memo", help="write the analysis files the players read (.DDJMEMO: beat grid, cue, "
+                                     "waveform, cover) for tracks Engine never analysed, from Mixxx's analysis")
+    mm.add_argument("--root", action="append", required=True, help="music folder (repeatable)")
+    mm.add_argument("--mixxx-db", help="Mixxx database (default ~/.mixxx/mixxxdb.sqlite)")
+    mm.add_argument("--dry-run", action="store_true", help="only count and list, write nothing")
+    mm.add_argument("--match", help="only tracks whose path contains this text")
+    mm.add_argument("--limit", type=int, default=0, help="at most this many tracks")
+    mm.add_argument("--redo", action="store_true", help="also rewrite the files sclink wrote before "
+                    "(e.g. after changing cues in Mixxx); files written by Engine are never touched")
+    mm.add_argument("--jobs", type=int, default=0, help="tracks analysed at once (default: half the CPU cores)")
+    mm.set_defaults(func=cmd_memo)
 
     for name, help_ in (
         ("export-usb", "build an Engine Target on a USB drive from Mixxx (TODO)"),

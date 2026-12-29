@@ -42,6 +42,7 @@ Developed and tested on the SC2900. Reports from SC3900 owners are very welcome.
 - Linux with Python ≥ 3.11 and [uv](https://docs.astral.sh/uv/) (or pip).
 - Mixxx, with your music folder in its library.
 - A wired Ethernet port connected to the players (directly or through a switch).
+- `ffmpeg`, only for `sclink memo` (analysis files for new tracks).
 
 No root is needed: the server uses only unprivileged UDP ports.
 
@@ -121,6 +122,20 @@ home (about 2 s an artist; stop and resume at will):
 ```sh
 sclink suggest-cache --root ~/Music
 ```
+
+### Analysis files for new tracks
+
+Before playing a track the player reads its analysis file (`.DDJMEMO/<track>.mac` next to the audio: beat grid, cue,
+waveform, cover), which Engine used to write. Without one, the player analyses the track itself every time it is loaded.
+`sclink memo` writes them for tracks that have none, from Mixxx's analysis:
+
+1. In Mixxx, analyse the tracks (*Analyze* in the sidebar, or right click → *Analyze*). Keep *Assume constant tempo*
+   on in Preferences → Beat Detection. Only grids made by Mixxx's analyser are used, not BPM tags.
+2. `sclink memo --root ~/Music --dry-run` counts what can be done; then run it without `--dry-run`.
+
+Beat grid, hot cues and the first saved loop come from Mixxx; waveform and colours are computed from the audio as Engine
+did; the cue goes on the beat where the music starts, skipping the silence before it. Files written by Engine are never
+changed; `--redo` rewrites the ones sclink wrote (after changing cues in Mixxx). Needs `ffmpeg`.
 
 ### Now playing and OBS
 
