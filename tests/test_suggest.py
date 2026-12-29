@@ -26,11 +26,12 @@ def test_camelot_and_mixability():
 
 class FakeLastFm:
     key = "x"
+    source = "Last.fm"
 
     def __init__(self, answers):
         self.answers = answers
 
-    def want(self, method, artist, track=""):
+    def want(self, method, artist, track="", hint=""):
         return "cached"
 
     def cached(self, method, artist, track=""):
@@ -74,11 +75,46 @@ def test_suggestions_combine_lastfm_playlists_and_mixability(tmp_path):
     assert "/m/other.mp3" not in paths and "/m/seed.mp3" not in paths
 
 
-def test_lastfm_cache_answers_without_network(tmp_path, monkeypatch):
-    lf = suggest.LastFm(None, tmp_path / "c.sqlite")
-    assert lf.want("track.getsimilar", "A", "B") == "nokey"
+def test_similarity_cache_answers_without_network(tmp_path):
+    lf = suggest.LastFm(None, tmp_path / "c.sqlite")  # no Last.fm key: ListenBrainz
+    assert lf.source == "ListenBrainz"
+    lf.offline_until = time.time() + 60  # keep the worker off the network
     with lf._db() as con:
         con.execute("INSERT INTO answers VALUES (?, ?, ?)",
-                    (lf._q("track.getsimilar", "A", "B (Original Mix)"), time.time(), json.dumps([{"x": 1}])))
-    assert lf.want("track.getsimilar", "A", "B") == "cached"  # same song, mix name ignored
-    assert lf.cached("track.getsimilar", "A", "B") == [{"x": 1}]
+                    (lf._q("artist.getsimilar", "The Alpha feat. X"), time.time(), json.dumps([{"artist": "B", "match": 1}])))
+    assert lf.want("artist.getsimilar", "Alpha", hint="Song") == "cached"  # "The" and "feat." ignored
+    assert lf.cached("artist.getsimilar", "Alpha") == [{"artist": "B", "match": 1}]
+    assert lf.want("artist.getsimilar", "Gamma", hint="Song") == "offline"
+
+
+def test_lastfm_pro_required_falls_back_to_listenbrainz(tmp_path, monkeypatch):
+    lf = suggest.LastFm("oldkey", tmp_path / "c.sqlite")
+    monkeypatch.setattr(lf, "_get", lambda url: {"error": 33, "message": "Pro Required"})
+    assert lf._lastfm("artist.getsimilar", "A", "") is None
+    assert lf.source == "ListenBrainz"
+
+
+def test_listenbrainz_similar_artists_and_tracks(tmp_path, monkeypatch):
+    lf = suggest.LastFm(None, tmp_path / "c.sqlite")
+    lf.offline_until = time.time() + 60
+    answers = {
+        "acr-lookup": [{"artist_mbids": ["m1"], "recording_mbid": "r1"}],
+        "similar-artists": [{"artist_mbid": "m1", "name": "Burnski", "score": 99},
+                            {"artist_mbid": "m2", "name": "Max Cooper", "score": 42},
+                            {"artist_mbid": "m3", "name": "Huxley", "score": 21}],
+        "similar-recordings": [{"artist_credit_name": "Justice", "recording_name": "D.A.N.C.E.", "score": 10}],
+    }
+    calls = []
+
+    def get(url):
+        ep = url.split("/")[3]
+        calls.append(ep)
+        return answers[ep]
+
+    monkeypatch.setattr(lf, "_get", get)
+    monkeypatch.setattr(suggest.time, "sleep", lambda s: None)
+    assert lf._listenbrainz("artist.getsimilar", "Burnski", "Me and You") == [
+        {"artist": "Max Cooper", "match": 1.0}, {"artist": "Huxley", "match": 0.5}]
+    assert lf._listenbrainz("track.getsimilar", "Burnski", "Me and You") == [
+        {"artist": "Justice", "title": "D.A.N.C.E.", "match": 1.0}]
+    assert calls == ["acr-lookup", "similar-artists", "similar-recordings"]  # the lookup is cached

@@ -183,10 +183,6 @@ def cmd_suggest_cache(args) -> int:
     from .pclink.suggest import LastFm, cache_dir, lastfm_key
 
     key = lastfm_key()
-    if not key:
-        print("No Last.fm API key: get one at https://www.last.fm/api/account/create and save it in "
-              "~/.config/sclink/lastfm.key (or set SCLINK_LASTFM_KEY)", file=sys.stderr)
-        return 1
     lib = Library([Path(r).expanduser() for r in args.root], Path(args.mixxx_db).expanduser() if args.mixxx_db else None)
     lf = LastFm(key, cache_dir() / "lastfm.sqlite")
     tracks = [t for t in lib.all_tracks() if t.artist]
@@ -194,15 +190,19 @@ def cmd_suggest_cache(args) -> int:
         tracks = tracks[: args.limit]
     queued = 0
     for t in tracks:
-        for st in (lf.want("track.getsimilar", t.artist, t.title), lf.want("artist.getsimilar", t.artist)):
-            queued += st == "fetching"
-    print(f"{len(tracks)} tracks, {queued} Last.fm requests to make (about {queued * 0.35 / 60:.0f} min)")
+        wants = [lf.want("artist.getsimilar", t.artist, hint=t.title)]
+        if lf.source == "Last.fm" or args.tracks:
+            wants.append(lf.want("track.getsimilar", t.artist, t.title))
+        queued += wants.count("fetching")
+    per = 0.35 if lf.source == "Last.fm" else 2.2
+    print(f"{len(tracks)} tracks, {queued} {lf.source} requests to make (about {queued * per / 60:.0f} min); "
+          "stop with Ctrl+C and run again later to continue")
     total = queued
     while lf.busy():
         left = lf.jobs.qsize()
         print(f"\r{total - left}/{total}", end="", flush=True)
-        if _time.time() < lf.offline_until:
-            print("\nLast.fm unreachable, stopping; run again later to continue", file=sys.stderr)
+        if _time.time() < lf.offline_until - 70:  # unreachable (a short busy pause is waited out)
+            print(f"\n{lf.source} unreachable, stopping; run again later to continue", file=sys.stderr)
             return 1
         _time.sleep(2)
     print(f"\rdone: cache in {cache_dir() / 'lastfm.sqlite'}")
@@ -218,6 +218,8 @@ def main(argv=None) -> int:
     sg.add_argument("--root", action="append", required=True, help="music folder shared with the players (repeatable)")
     sg.add_argument("--mixxx-db", help="Mixxx database (default ~/.mixxx/mixxxdb.sqlite)")
     sg.add_argument("--limit", type=int, default=0, help="stop after this many tracks (0 = all)")
+    sg.add_argument("--tracks", action="store_true", help="with ListenBrainz, also similar tracks for every track "
+                    "(slow: ~3 s a track; by default only artists are cached ahead, tracks when they are loaded)")
     sg.set_defaults(func=cmd_suggest_cache)
 
     d = sub.add_parser("dump", help="dump an Engine 1.x library (USB drive or folder containing DENONDJ2)")

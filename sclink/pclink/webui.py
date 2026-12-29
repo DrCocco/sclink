@@ -309,8 +309,7 @@ const IT = {
   "Waiting for players…": "In attesa dei lettori…",
   "Suggested": "Suggeriti", "Why": "Perché", "For": "Per", "Send to players": "Manda ai lettori",
   "Load a track on a player to get suggestions": "Carica un brano su un lettore per avere suggerimenti",
-  "asking Last.fm…": "chiedo a Last.fm…", "Last.fm unreachable: cache and library only": "Last.fm non raggiungibile: solo cache e libreria",
-  "no Last.fm key: from your playlists, BPM and key": "senza chiave Last.fm: da playlist, BPM e tonalità",
+  "asking {s}…": "chiedo a {s}…", "{s} unreachable: cache and library only": "{s} non raggiungibile: solo cache e libreria",
   "Suggestions sent to the players": "Suggerimenti mandati ai lettori",
 };
 const L = (s, v = {}) => ((LANG === "it" && IT[s]) || s).replace(/\{(\w+)\}/g, (_, k) => v[k]);
@@ -814,8 +813,9 @@ function renderSugbar() {
   const s = SUG.seed;
   $("sugSeed").innerHTML = s ? `${L("For")}: <b>${esc(s.title)}</b> — ${esc(s.artist)}${s.bpm ? " · " + s.bpm + " BPM" : ""}${s.key ? " · " + esc(s.key) : ""}`
                              : L("Load a track on a player to get suggestions");
-  $("sugState").textContent = {fetching: L("asking Last.fm…"), offline: L("Last.fm unreachable: cache and library only"),
-    nokey: L("no Last.fm key: from your playlists, BPM and key"), ok: "", idle: ""}[SUG.lastfm] || "";
+  const src_ = SUG.source || "ListenBrainz";
+  $("sugState").textContent = {fetching: L("asking {s}…", {s: src_}), offline: L("{s} unreachable: cache and library only", {s: src_}),
+    ok: "", idle: ""}[SUG.lastfm] || "";
 }
 $("sugSend").onclick = () => { lastPushed = ""; pushView(); toast(L("Suggestions sent to the players")); };
 

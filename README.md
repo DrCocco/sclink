@@ -107,10 +107,14 @@ reason: similar on Last.fm, next to it in one of your playlists (history include
 compatible key (Camelot). Tracks already loaded are left out. Suggestions are not sent to the players by
 themselves: use **Send to players**.
 
-Last.fm is optional. Without it, suggestions come from your playlists, BPM and key. To use it, get a free API key at
-<https://www.last.fm/api/account/create> and save it in `~/.config/sclink/lastfm.key`. Artist and title of the
-tracks you load are then sent to Last.fm. Answers are cached for 90 days in `~/.cache/sclink`, so at a gig
-without internet the cache is used. To fill it for the whole library at home:
+Similar tracks and artists come from [ListenBrainz](https://listenbrainz.org) (free, no account): artist and title
+of the tracks you load are sent to it. Coverage is good for well-known music and thinner for underground releases,
+where similar *artists* still help. With a Last.fm API key that works (new keys need Last.fm Pro), save it in
+`~/.config/sclink/lastfm.key` and Last.fm is used instead.
+
+Answers are cached for 90 days in `~/.cache/sclink`, so at a gig without internet the cache is used, and without any
+answer suggestions come from your playlists, BPM and key. To fill the cache for the artists of your whole library at
+home (about 2 s an artist; stop and resume at will):
 
 ```sh
 sclink suggest-cache --root ~/Music

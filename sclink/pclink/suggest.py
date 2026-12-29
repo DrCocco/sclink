@@ -117,11 +117,26 @@ def camelot_name(key_id: int) -> str:
     return f"{c[0]}{c[1]}" if c else ""
 
 
-# -- Last.fm, cached, fetched by a worker thread ---------------------------------------------------------------
+# -- similarity from the web, cached, fetched by a worker thread ----------------------------------------------
+
+UA = "sclink/0.1 ( https://github.com/DrCocco/sclink )"
+LB = "https://labs.api.listenbrainz.org"
+LB_ARTISTS = "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
+LB_RECORDINGS = "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30"
+
+
+class Unavailable(Exception):
+    """The service refused for now (rate limit, maintenance): try again later, keep nothing."""
+
 
 class LastFm:
+    """Similar tracks and artists: from Last.fm when there is a usable key (new keys need Last.fm Pro), otherwise
+    from ListenBrainz (free, no key: the track is identified by artist and title, then its similar recordings and
+    its artist's similar artists are asked for)."""
+
     def __init__(self, key: str | None, path: Path):
         self.key = key
+        self.source = "Last.fm" if key else "ListenBrainz"
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         with self._db() as con:
@@ -130,37 +145,43 @@ class LastFm:
         self.lock = threading.Lock()
         self.jobs: queue.Queue = queue.Queue()
         self.offline_until = 0.0
-        self.thread = threading.Thread(target=self._work, name="lastfm", daemon=True)
+        self.thread = threading.Thread(target=self._work, name="similarity", daemon=True)
         self.thread.start()
 
     def _db(self):
         return sqlite3.connect(self.path, timeout=5)
 
-    @staticmethod
-    def _q(method: str, artist: str, track: str = "") -> str:
-        return f"{method}|{norm_artist(artist)}|{norm_title(track)}"
+    def supports(self, method: str) -> bool:
+        return method in ("track.getsimilar", "artist.getsimilar")
+
+    def _q(self, method: str, artist: str, track: str = "") -> str:
+        ns = "" if self.source == "Last.fm" else "lb:"
+        return f"{ns}{method}|{norm_artist(artist)}|{norm_title(track)}"
 
     def cached(self, method: str, artist: str, track: str = "") -> list | None:
         """The cached answer (list of items), or None when it was never fetched."""
+        if not self.supports(method):
+            return None
         with self._db() as con:
             r = con.execute("SELECT body FROM answers WHERE q = ?", (self._q(method, artist, track),)).fetchone()
         return json.loads(r[0]) if r else None
 
-    def want(self, method: str, artist: str, track: str = "") -> str:
-        """Queue a fetch if needed. Returns 'cached', 'fetching', 'offline' or 'nokey'."""
+    def want(self, method: str, artist: str, track: str = "", hint: str = "") -> str:
+        """Queue a fetch if needed. Returns 'cached', 'fetching' or 'offline'. `hint`: a title by `artist`, which
+        ListenBrainz needs to identify an artist."""
+        if not self.supports(method):
+            return "cached"
         q = self._q(method, artist, track)
         with self._db() as con:
             r = con.execute("SELECT at FROM answers WHERE q = ?", (q,)).fetchone()
         if r and time.time() - r[0] < CACHE_DAYS * 86400:
             return "cached"
-        if not self.key:
-            return "cached" if r else "nokey"
         if time.time() < self.offline_until:
             return "cached" if r else "offline"
         with self.lock:
             if q not in self.pending:
                 self.pending.add(q)
-                self.jobs.put((q, method, artist, track))
+                self.jobs.put((q, method, artist, track or hint))
         return "fetching"
 
     def busy(self) -> bool:
@@ -171,37 +192,58 @@ class LastFm:
         while True:
             q, method, artist, track = self.jobs.get()
             try:
-                if time.time() < self.offline_until:  # no network: drop the job, it is asked again later
-                    continue
-                items = self._fetch(method, artist, track)
+                if not self.supports(method):
+                    continue  # Last.fm was dropped meanwhile
+                wait = self.offline_until - time.time()
+                if wait > 0:  # busy or no network: wait, then try (the job is not lost)
+                    time.sleep(wait)
+                if self.source == "Last.fm":
+                    items = self._lastfm(method, artist, track)
+                else:
+                    items = self._listenbrainz(method, artist, track)
                 if items is not None:
                     with self._db() as con:
                         con.execute("INSERT OR REPLACE INTO answers VALUES (?, ?, ?)", (q, time.time(), json.dumps(items)))
+            except Unavailable as e:
+                log.info("%s busy (%s): retrying in a minute", self.source, e)
+                self.offline_until = time.time() + 60
             except OSError as e:  # no network: stop trying for a while, answer from the cache
-                log.info("Last.fm unreachable (%s): suggestions from the cache and the library for 5 minutes", e)
+                log.info("%s unreachable (%s): suggestions from the cache and the library for 5 minutes", self.source, e)
                 self.offline_until = time.time() + 300
             except Exception:
-                log.exception("Last.fm: %s %s - %s", method, artist, track)
+                log.exception("%s: %s %s - %s", self.source, method, artist, track)
             finally:
                 with self.lock:
                     self.pending.discard(q)
-                time.sleep(0.25)  # stay well under Last.fm's rate limit
+                time.sleep(0.25 if self.source == "Last.fm" else 1.1)  # MusicBrainz allows one request a second
 
-    def _fetch(self, method: str, artist: str, track: str) -> list | None:
+    @staticmethod
+    def _get(url: str) -> dict | list:
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 502, 503, 504):
+                raise Unavailable(f"HTTP {e.code}") from None
+            try:
+                return json.loads(e.read() or b"{}")
+            except ValueError:
+                return {"error": e.code, "message": f"HTTP {e.code}"}
+
+    def _lastfm(self, method: str, artist: str, track: str) -> list | None:
         params = {"method": method, "artist": artist, "api_key": self.key, "format": "json", "limit": "100",
                   "autocorrect": "1"}
         if track:
             params["track"] = track
-        req = urllib.request.Request(LASTFM_URL + "?" + urllib.parse.urlencode(params),
-                                     headers={"User-Agent": "sclink/0.1 (+https://github.com/DrCocco/sclink)"})
-        try:
-            with urllib.request.urlopen(req, timeout=6) as r:
-                d = json.load(r)
-        except urllib.error.HTTPError as e:
-            d = json.loads(e.read() or b"{}")
+        d = self._get(LASTFM_URL + "?" + urllib.parse.urlencode(params))
         if "error" in d:
-            if d["error"] in (6,):  # track/artist not known: cache the empty answer
+            if d["error"] == 6:  # track/artist not known: cache the empty answer
                 return []
+            if d["error"] in (10, 26, 33):  # invalid / suspended key, or "Pro Required"
+                log.warning("Last.fm: %s; using ListenBrainz instead", d.get("message"))
+                self.source = "ListenBrainz"
+                return None
             log.warning("Last.fm %s: %s", method, d.get("message"))
             return None
         if method == "track.getsimilar":
@@ -209,6 +251,49 @@ class LastFm:
                      "match": float(t.get("match") or 0)} for t in d.get("similartracks", {}).get("track", [])]
         return [{"artist": a.get("name", ""), "match": float(a.get("match") or 0)}
                 for a in d.get("similarartists", {}).get("artist", [])]
+
+    def _lookup(self, artist: str, title: str) -> dict | None:
+        """MusicBrainz ids of a track from artist and title (ListenBrainz labs, cached)."""
+        q = f"lb:acr|{norm_artist(artist)}|{norm_title(title)}"
+        with self._db() as con:
+            r = con.execute("SELECT body FROM answers WHERE q = ?", (q,)).fetchone()
+        if r:
+            return json.loads(r[0]) or None
+        args = urllib.parse.urlencode({"artist_credit_name": artist, "recording_name": title})
+        d = self._get(f"{LB}/acr-lookup/json?{args}")
+        hit = d[0] if isinstance(d, list) and d else {}
+        ids = {"artist_mbids": hit.get("artist_mbids") or [], "recording_mbid": hit.get("recording_mbid")} if hit else {}
+        with self._db() as con:
+            con.execute("INSERT OR REPLACE INTO answers VALUES (?, ?, ?)", (q, time.time(), json.dumps(ids)))
+        time.sleep(1.0)
+        return ids or None
+
+    def _listenbrainz(self, method: str, artist: str, title: str) -> list | None:
+        if not title:
+            return None  # nothing to identify the artist with
+        ids = self._lookup(artist, title)
+        if not ids:
+            return []  # unknown to MusicBrainz
+        if method == "track.getsimilar":
+            if not ids.get("recording_mbid"):
+                return []
+            d = self._get(f"{LB}/similar-recordings/json?recording_mbids={ids['recording_mbid']}&algorithm={LB_RECORDINGS}")
+            if isinstance(d, dict):
+                return None
+            rows = [x for x in d if x.get("recording_name")]
+            top = max((x.get("score") or 0 for x in rows), default=0) or 1
+            return [{"artist": x.get("artist_credit_name", ""), "title": x["recording_name"],
+                     "match": round((x.get("score") or 0) / top, 3)} for x in rows]
+        if not ids.get("artist_mbids"):
+            return []
+        mbid = ids["artist_mbids"][0]
+        d = self._get(f"{LB}/similar-artists/json?artist_mbids={mbid}&algorithm={LB_ARTISTS}")
+        if isinstance(d, dict):
+            log.warning("ListenBrainz: %s", d.get("message") or d)
+            return None
+        rows = [a for a in d if a.get("artist_mbid") != mbid and a.get("name")]
+        top = max((a.get("score") or 0 for a in rows), default=0) or 1
+        return [{"artist": a["name"], "match": round((a.get("score") or 0) / top, 3)} for a in rows]
 
 
 # -- the engine -------------------------------------------------------------------------------------------------
@@ -276,7 +361,7 @@ class Suggester:
         lib = self.library
         seed_id = self.id_of.get(path)
         if seed_id is None:
-            return {"seed": None, "items": [], "lastfm": "nokey" if not self.lastfm.key else "cached"}
+            return {"seed": None, "items": [], "lastfm": "ok", "source": self.lastfm.source}
         seed = lib._by_id[seed_id]
         seed_key = self.key_of.get(seed_id, 0)
         seed_artist = norm_artist(seed.artist)
@@ -286,18 +371,19 @@ class Suggester:
         states = []
         if seed.artist:
             states.append(self.lastfm.want("track.getsimilar", seed.artist, seed.title))
-            states.append(self.lastfm.want("artist.getsimilar", seed.artist))
+            states.append(self.lastfm.want("artist.getsimilar", seed.artist, hint=seed.title))
             for it in self.lastfm.cached("track.getsimilar", seed.artist, seed.title) or []:
                 for tid in self.by_name.get((norm_artist(it["artist"]), norm_title(it["title"])), []):
                     c = cand[tid]
                     c[0] = max(c[0], 0.5 + 0.5 * it["match"])
-                    c[1].append("Last.fm: similar track")
+                    c[1].append(f"{self.lastfm.source}: similar track")
             for it in (self.lastfm.cached("artist.getsimilar", seed.artist) or [])[:60]:
                 for tid in self.by_artist.get(norm_artist(it["artist"]), []):
                     c = cand[tid]
                     c[0] = max(c[0], 0.25 + 0.35 * it["match"])
-                    if "Last.fm: similar artist" not in c[1]:
-                        c[1].append("Last.fm: similar artist")
+                    label = f"{self.lastfm.source}: similar artist"
+                    if label not in c[1]:
+                        c[1].append(label)
         for tid, (s, name) in self._playlist_neighbours(seed_id).items():
             c = cand[tid]
             c[0] = min(1.0, c[0] + 0.6 * s) if c[0] else 0.6 * s
@@ -331,6 +417,8 @@ class Suggester:
                 continue
             seen_names.add(name)
             why = list(dict.fromkeys(reasons))
+            if any(w.endswith("similar track") for w in why):  # implies the artist is similar too
+                why = [w for w in why if not w.endswith("similar artist")]
             if bs is not None and bs >= 0.75:
                 why.append("BPM")
             if ks is not None and ks >= 0.8:
@@ -344,12 +432,10 @@ class Suggester:
             state = "fetching"
         elif "offline" in states:
             state = "offline"
-        elif "nokey" in states:
-            state = "nokey"
         else:
             state = "ok"
         return {"seed": {"path": seed.path, "title": seed.title, "artist": seed.artist, "bpm": seed.bpm,
-                         "key": camelot_name(seed_key)}, "items": out, "lastfm": state}
+                         "key": camelot_name(seed_key)}, "items": out, "lastfm": state, "source": self.lastfm.source}
 
 
 def get(srv) -> Suggester:
