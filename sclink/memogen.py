@@ -214,21 +214,25 @@ class Job:
     cues: list
 
 
-def plan(roots: list[Path], mixxx_db: Path, redo: set[str] = frozenset(), match: str = "") -> tuple[list[Job], dict]:
+def plan(roots: list[Path], mixxx_db: Path, redo: set[str] = frozenset(), match: str = "",
+         exclude: tuple[str, ...] = ()) -> tuple[list[Job], dict]:
     """The tracks under `roots` without an Engine memo (or with one sclink wrote, listed in `redo`) that Mixxx has
-    analysed. `match`: only paths containing this text (case ignored)."""
+    analysed. `match`: only paths containing this text; `exclude`: not those containing one of these (case ignored).
+    stats["pending"]: Mixxx ids of the tracks Mixxx still has to analyse."""
     con = sqlite3.connect(f"file:{mixxx_db}?mode=ro", uri=True)
     rows = {loc: r for loc, *r in con.execute(
         "SELECT tl.location, l.id, l.bpm, l.beats, l.beats_version, l.beats_sub_version, l.samplerate FROM library l "
         "JOIN track_locations tl ON tl.id = l.location WHERE l.mixxx_deleted = 0")}
-    stats = {"tracks": 0, "have": 0, "todo": 0, "tag_bpm": 0, "no_bpm": 0, "not_in_mixxx": 0}
+    stats = {"tracks": 0, "have": 0, "todo": 0, "tag_bpm": 0, "no_bpm": 0, "not_in_mixxx": 0, "pending": []}
+    excl = [e.lower() for e in exclude]
     jobs = []
     for root in roots:
         for d, dirs, files in os.walk(root):
             dirs[:] = [x for x in dirs if not x.startswith(".")]
             for f in files:
                 p = Path(d) / f
-                if p.suffix.lower() not in MEMO_EXT or (match and match.lower() not in str(p).lower()):
+                low = str(p).lower()
+                if p.suffix.lower() not in MEMO_EXT or (match and match.lower() not in low) or any(e in low for e in excl):
                     continue
                 stats["tracks"] += 1
                 mp = Memo.path_for(p)
@@ -253,6 +257,7 @@ def plan(roots: list[Path], mixxx_db: Path, redo: set[str] = frozenset(), match:
                         grid = ("map", [f / sr for f in fr]) if len(fr) > 1 else None
                 if grid is None:
                     stats["tag_bpm" if bpm else "no_bpm"] += 1
+                    stats["pending"].append(tid)
                     continue
                 cues = [(t, pos / 2 / sr, ln / 2 / sr, hot) for t, pos, ln, hot in con.execute(
                     "SELECT type, position, length, hotcue FROM cues WHERE track_id = ? AND type IN (1, 4) "
@@ -270,6 +275,23 @@ def write(job: Job) -> Memo:
     tmp.write_bytes(m.to_bytes())
     os.replace(tmp, job.memo)
     return m
+
+
+def set_crate(mixxx_db: Path, name: str, track_ids: list[int]) -> int:
+    """Make the Mixxx crate `name` hold exactly `track_ids` (created when missing). Mixxx must be closed."""
+    con = sqlite3.connect(mixxx_db, timeout=5)
+    try:
+        with con:
+            r = con.execute("SELECT id FROM crates WHERE name = ?", (name,)).fetchone()
+            cid = r[0] if r else con.execute("INSERT INTO crates (name, count, show, locked) VALUES (?, 0, 1, 0)",
+                                             (name,)).lastrowid
+            con.execute("DELETE FROM crate_tracks WHERE crate_id = ?", (cid,))
+            con.executemany("INSERT OR IGNORE INTO crate_tracks (crate_id, track_id) VALUES (?, ?)",
+                            [(cid, t) for t in track_ids])
+            con.execute("UPDATE crates SET count = ? WHERE id = ?", (len(set(track_ids)), cid))
+    finally:
+        con.close()
+    return len(set(track_ids))
 
 
 class Registry:

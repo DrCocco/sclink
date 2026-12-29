@@ -90,4 +90,15 @@ def test_plan_takes_only_tracks_analysed_by_mixxx(tmp_path):
     assert [j.path.name for j in jobs] == ["analysed.mp3"]
     assert jobs[0].grid == ("grid", 125.0, 0.1) and jobs[0].cues == [(1, 1.0, 0.0, 2)]
     assert jobs[0].memo == music / ".DDJMEMO" / "analysed.mmp"
-    assert (st["have"], st["tag_bpm"], st["not_in_mixxx"]) == (1, 1, 1)
+    assert (st["have"], st["tag_bpm"], st["not_in_mixxx"]) == (1, 1, 1) and st["pending"] == [2]
+    assert memogen.plan([music], db, exclude=("ANALYSED",))[0] == []
+
+    con = sqlite3.connect(db)
+    con.executescript("""CREATE TABLE crates (id INTEGER PRIMARY KEY, name TEXT, count INTEGER, show INTEGER, locked INTEGER);
+        CREATE TABLE crate_tracks (crate_id INTEGER, track_id INTEGER, UNIQUE (crate_id, track_id));""")
+    con.close()
+    assert memogen.set_crate(db, "To analyse", [2, 3]) == 2
+    assert memogen.set_crate(db, "To analyse", st["pending"]) == 1  # replaced, not added
+    con = sqlite3.connect(db)
+    assert con.execute("SELECT c.name, c.count, t.track_id FROM crates c JOIN crate_tracks t ON t.crate_id = c.id").fetchall() \
+        == [("To analyse", 1, 2)]

@@ -129,8 +129,10 @@ Before playing a track the player reads its analysis file (`.DDJMEMO/<track>.mac
 waveform, cover), which Engine used to write. Without one, the player analyses the track itself every time it is loaded.
 `sclink memo` writes them for tracks that have none, from Mixxx's analysis:
 
-1. In Mixxx, analyse the tracks (*Analyze* in the sidebar, or right click → *Analyze*). Keep *Assume constant tempo*
-   on in Preferences → Beat Detection. Only grids made by Mixxx's analyser are used, not BPM tags.
+1. `sclink memo --root ~/Music --crate "To analyse"` (with Mixxx closed) puts the tracks that need it in a Mixxx crate.
+   In Mixxx open the crate, select all, right click → *Analyze*. Keep *Assume constant tempo* on in
+   Preferences → Beat Detection. Only grids made by Mixxx's analyser are used, not BPM tags.
+   `--exclude TEXT` leaves out paths containing TEXT (sample packs, for example).
 2. `sclink memo --root ~/Music --dry-run` counts what can be done; then run it without `--dry-run`.
 
 Beat grid, hot cues and the first saved loop come from Mixxx; waveform and colours are computed from the audio as Engine

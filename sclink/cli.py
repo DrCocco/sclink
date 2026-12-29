@@ -222,7 +222,31 @@ def cmd_memo(args) -> int:
     db = Path(args.mixxx_db).expanduser() if args.mixxx_db else Path.home() / ".mixxx" / "mixxxdb.sqlite"
     reg = memogen.Registry(Path.home() / ".local" / "share" / "sclink" / "memos-written.json")
     jobs, st = memogen.plan([Path(r).expanduser().resolve() for r in args.root], db,
-                            redo=reg.paths if args.redo else set(), match=args.match or "")
+                            redo=reg.paths if args.redo else set(), match=args.match or "",
+                            exclude=tuple(args.exclude or ()))
+    if args.crate:
+        from datetime import datetime
+
+        from .mixxx.importer import mixxx_running
+
+        if mixxx_running():
+            print("Mixxx is running: close it to write the crate", file=sys.stderr)
+            return 1
+        import sqlite3 as _sq
+
+        backup = db.with_name(db.name + f".bak-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+        src, dst = _sq.connect(f"file:{db}?mode=ro", uri=True), _sq.connect(backup)
+        try:
+            src.backup(dst)
+        finally:
+            src.close()
+            dst.close()
+        n = memogen.set_crate(db, args.crate, st["pending"])
+        print(f"crate \"{args.crate}\" in Mixxx: {n} tracks to analyse (backup: {backup.name}). In Mixxx open it, "
+              "select all (Ctrl+A), right click → Analyze; then run this again")
+        if not args.dry_run:
+            print("(--crate only fills the crate: add --dry-run to be explicit, or run without --crate to write files)")
+        return 0
     if args.limit:
         jobs = jobs[: args.limit]
     print(f"{st['tracks']} tracks: {st['have']} already have the analysis file, {st['todo']} can get one now")
@@ -331,6 +355,10 @@ def main(argv=None) -> int:
     mm.add_argument("--mixxx-db", help="Mixxx database (default ~/.mixxx/mixxxdb.sqlite)")
     mm.add_argument("--dry-run", action="store_true", help="only count and list, write nothing")
     mm.add_argument("--match", help="only tracks whose path contains this text")
+    mm.add_argument("--exclude", action="append", help="leave out paths containing this text (repeatable), "
+                    "e.g. sample packs")
+    mm.add_argument("--crate", metavar="NAME", help="put the tracks Mixxx still has to analyse in this Mixxx crate "
+                    "(created or replaced; Mixxx must be closed) and write nothing else")
     mm.add_argument("--limit", type=int, default=0, help="at most this many tracks")
     mm.add_argument("--redo", action="store_true", help="also rewrite the files sclink wrote before "
                     "(e.g. after changing cues in Mixxx); files written by Engine are never touched")
