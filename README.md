@@ -105,8 +105,8 @@ The UI is in English, or Italian if your browser asks for it (`?lang=en` / `?lan
 
 **✦ Suggested** in the sidebar lists tracks from your library to play after the one loaded last, each with the
 reason: similar on Last.fm, next to it in one of your playlists (history included), BPM and harmonically
-compatible key (Camelot). Tracks already loaded are left out. Suggestions are not sent to the players by
-themselves: use **Send to players**.
+compatible key (Camelot). Tracks already loaded are left out. While **✦ Suggested** is open, the list is on
+the decks too, and it is renewed when a track is loaded.
 
 Similar tracks and artists come from [ListenBrainz](https://listenbrainz.org) (free, no account): artist and title
 of the tracks you load are sent to it. Coverage is good for well-known music and thinner for underground releases,

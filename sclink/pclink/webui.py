@@ -311,10 +311,9 @@ const IT = {
   "list": "lista", "no player receives the list: click a player to turn on “● list”":
     "nessun lettore riceve la lista: clicca su un lettore per attivare “● lista”",
   "Waiting for players…": "In attesa dei lettori…",
-  "Suggested": "Suggeriti", "Why": "Perché", "For": "Per", "Send to players": "Manda ai lettori",
+  "Suggested": "Suggeriti", "Why": "Perché", "For": "Per",
   "Load a track on a player to get suggestions": "Carica un brano su un lettore per avere suggerimenti",
   "asking {s}…": "chiedo a {s}…", "{s} unreachable: cache and library only": "{s} non raggiungibile: solo cache e libreria",
-  "Suggestions sent to the players": "Suggerimenti mandati ai lettori",
 };
 const L = (s, v = {}) => ((LANG === "it" && IT[s]) || s).replace(/\{(\w+)\}/g, (_, k) => v[k]);
 document.documentElement.lang = LANG === "it" ? "it" : "en";
@@ -447,7 +446,7 @@ tbody tr[draggable] { cursor: grab; }
   <span id="count"></span>
 </div>
 <main><div id="sugbar"><span id="sugSeed"></span><span id="sugState"></span>
-  <button id="sugSend" data-l="Send to players">Send to players</button></div><table>
+</div><table>
   <thead><tr id="head"></tr></thead>
   <tbody id="rows"></tbody>
 </table><div id="hint" class="hint"></div></main>
@@ -599,7 +598,8 @@ function refresh(push) {
   view = sorted(applyFilters(base));
   $("count").textContent = L("{n} tracks", {n: view.length});
   renderHead(); renderRows(); renderSugbar();
-  if (push && src.kind !== "suggest") schedulePush();  // suggestions change by themselves: sent on request only
+  // suggestions go to the decks too, once complete (not at every partial answer while they are being fetched)
+  if (push && !(src.kind === "suggest" && SUG.lastfm === "fetching")) schedulePush();
 }
 
 function viewName() {
@@ -808,7 +808,7 @@ async function loadSuggest() {
   try { SUG = await api("/api/suggest?n=30"); } catch { return; }
   const n = document.querySelector('.src[data-kind="suggest"] .n');
   if (n) n.textContent = SUG.items.length;
-  if (src.kind === "suggest") refresh(false); else renderSugbar();
+  if (src.kind === "suggest") refresh(SUG.lastfm !== "fetching"); else renderSugbar();
   if (SUG.lastfm === "fetching") sugTimer = setTimeout(loadSuggest, 1500);
 }
 function renderSugbar() {
@@ -820,7 +820,6 @@ function renderSugbar() {
   $("sugState").textContent = {fetching: L("asking {s}…", {s: src_}), offline: L("{s} unreachable: cache and library only", {s: src_}),
     ok: "", idle: ""}[SUG.lastfm] || "";
 }
-$("sugSend").onclick = () => { lastPushed = ""; pushView(); toast(L("Suggestions sent to the players")); };
 
 async function loadLibrary() {
   LIB = await api("/api/library");
