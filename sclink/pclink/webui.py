@@ -9,6 +9,7 @@ API (JSON):
   POST /api/load             {player, path, force}                      load a track
   POST /api/reload-library   re-read the Mixxx database
   GET  /nowplaying           "now playing" overlay of the players (OBS browser source; ?bg=transparent, ?layout=)
+  GET  /api/suggest[?path=]  tracks to play after `path` (default: the track loaded last), with the reasons
   GET  /api/cover?path=...   cover art: embedded in the file, else Engine's .DDJMEMO artwork, else cover.jpg
 """
 from __future__ import annotations
@@ -16,8 +17,14 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import importlib
+import time
 from collections import OrderedDict
 from pathlib import Path
+
+from . import suggest
+
+suggest = importlib.reload(suggest)  # `sclink pclink reload` reloads this module, and with it the suggester
 
 log = logging.getLogger("pclink.webui")
 
@@ -164,10 +171,23 @@ def _play_clock(s, now: float) -> dict:
     return {"played": round(c["played"]), "started": c["started"]}
 
 
-def players_json(srv) -> list[dict]:
-    import time
+def _note_loads(srv, now: float):
+    """Remember the tracks loaded on the players, newest last (seed and exclusions for suggestions)."""
+    log_ = srv.__dict__.setdefault("_load_log", OrderedDict())
+    last = srv.__dict__.setdefault("_last_loaded", {})
+    for s in srv.ufcb.players.values():
+        p = s.current.path if s.current else None
+        if p and last.get(s.player_no) != p:
+            last[s.player_no] = p
+            log_.pop(p, None)
+            log_[p] = now
+            while len(log_) > 500:
+                log_.popitem(last=False)
 
+
+def players_json(srv) -> list[dict]:
     now = time.time()
+    _note_loads(srv, now)
     out = []
     for s in sorted(srv.ufcb.players.values(), key=lambda s: s.player_no):
         track = None
@@ -204,6 +224,17 @@ def _handle(srv, method: str, path: str, query: dict, body: bytes):
         return _json(library_json(srv))
     if method == "GET" and path == "/api/players":
         return _json(players_json(srv))
+    if method == "GET" and path == "/api/suggest":
+        _note_loads(srv, time.time())
+        loads = srv.__dict__.get("_load_log", OrderedDict())
+        seed = (query.get("path") or [None])[0] or (next(reversed(loads)) if loads else None)
+        if not seed:
+            return _json({"seed": None, "items": [], "lastfm": "idle"})
+        try:
+            n = max(1, min(int((query.get("n") or ["25"])[0]), 100))
+        except ValueError:
+            n = 25
+        return _json(suggest.get(srv).suggest(seed, n, exclude=set(loads)))
     if method == "GET" and path == "/api/cover":
         p = (query.get("path") or [""])[0]
         if p not in srv.library._by_path:
@@ -276,6 +307,11 @@ const IT = {
   "list": "lista", "no player receives the list: click a player to turn on “● list”":
     "nessun lettore riceve la lista: clicca su un lettore per attivare “● lista”",
   "Waiting for players…": "In attesa dei lettori…",
+  "Suggested": "Suggeriti", "Why": "Perché", "For": "Per", "Send to players": "Manda ai lettori",
+  "Load a track on a player to get suggestions": "Carica un brano su un lettore per avere suggerimenti",
+  "asking Last.fm…": "chiedo a Last.fm…", "Last.fm unreachable: cache and library only": "Last.fm non raggiungibile: solo cache e libreria",
+  "no Last.fm key: from your playlists, BPM and key": "senza chiave Last.fm: da playlist, BPM e tonalità",
+  "Suggestions sent to the players": "Suggerimenti mandati ai lettori",
 };
 const L = (s, v = {}) => ((LANG === "it" && IT[s]) || s).replace(/\{(\w+)\}/g, (_, k) => v[k]);
 document.documentElement.lang = LANG === "it" ? "it" : "en";
@@ -363,6 +399,15 @@ tr.loaded td.title { font-weight: 600; }
          border: 1px solid var(--line); padding: 10px 14px; border-radius: 8px; display: none; gap: 10px; align-items: center; }
 #toast.show { display: flex; }
 .hint { color: var(--dim); font-size: 12px; padding: 20px; }
+#sugbar { display: none; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line);
+          background: var(--panel); position: sticky; top: 0; z-index: 3; font-size: 13px; }
+#sugbar.on { display: flex; }
+#sugSeed b { color: var(--text); }
+#sugSeed { color: var(--dim); }
+#sugState { color: var(--dim); font-size: 12px; margin-left: auto; }
+#sugbar button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+                 padding: 4px 10px; cursor: pointer; }
+td.why { color: var(--dim); font-size: 12px; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 td.cover { width: 40px; padding: 2px 4px 2px 0; }
 td.cover img { width: 30px; height: 30px; border-radius: 3px; object-fit: cover; display: block; background: var(--panel2); }
 tbody tr[draggable] { cursor: grab; }
@@ -398,7 +443,8 @@ tbody tr[draggable] { cursor: grab; }
   <button id="reloadLib" data-lt="Re-read the Mixxx database">↻ Mixxx</button>
   <span id="count"></span>
 </div>
-<main><table>
+<main><div id="sugbar"><span id="sugSeed"></span><span id="sugState"></span>
+  <button id="sugSend" data-l="Send to players">Send to players</button></div><table>
   <thead><tr id="head"></tr></thead>
   <tbody id="rows"></tbody>
 </table><div id="hint" class="hint"></div></main>
@@ -412,7 +458,10 @@ const COLS = [
   {k: "title", t: L("Title"), cls: "title"}, {k: "artist", t: L("Artist")}, {k: "album", t: "Album"},
   {k: "genre", t: L("Genre")}, {k: "bpm", t: "BPM", cls: "num"}, {k: "key", t: "Key"},
   {k: "duration", t: L("Time"), cls: "num"}, {k: "played", t: L("Played"), cls: "num"},
+  {k: "why", t: L("Why"), cls: "why", suggest: true},
 ];
+const cols = () => COLS.filter(c => !c.suggest || src.kind === "suggest");
+let SUG = {seed: null, items: [], lastfm: "idle"}, sugTimer = null, sugLoads = "", byPath = new Map();
 let LIB = null, byId = new Map(), view = [], players = [], targets = new Set(JSON.parse(localStorage.targets || "[]"));
 let src = {kind: "all", id: null, name: L("All tracks")};
 let sort = JSON.parse(localStorage.sort || '{"k": null, "dir": 1}');
@@ -464,7 +513,8 @@ function renderSources() {
   const item = (kind, id, name, n, extra = "") =>
     `<div class="src${src.kind === kind && src.id === id ? " sel" : ""}" data-kind="${kind}" data-id="${esc(id)}"
           data-name="${esc(name)}">${extra}<span>${esc(name)}</span><span class="n">${n}</span></div>`;
-  let h = `<h2>${L("Library")}</h2>` + item("all", null, L("All tracks"), LIB.tracks.length);
+  let h = `<h2>${L("Library")}</h2>` + item("all", null, L("All tracks"), LIB.tracks.length)
+        + item("suggest", null, L("Suggested"), SUG.items.length, "✦ ");
   h += `<h2>Playlist</h2>` + (LIB.playlists.map(p => item("playlist", p.id, p.name, p.tracks.length)).join("") ||
        `<div class="hint">${L("none")}</div>`);
   h += `<h2>Crate</h2>` + (LIB.crates.map(c => item("crate", c.id, c.name, c.tracks.length)).join("") ||
@@ -492,12 +542,14 @@ $("sources").addEventListener("click", e => {
   }
   const s = e.target.closest(".src");
   if (!s) return;
-  src = {kind: s.dataset.kind, id: s.dataset.kind === "all" ? null :
+  src = {kind: s.dataset.kind, id: ["all", "suggest"].includes(s.dataset.kind) ? null :
          (s.dataset.kind === "folder" ? s.dataset.id : Number(s.dataset.id)), name: s.dataset.name};
   renderSources(); refresh(true);
 });
 
 function sourceTracks() {
+  if (src.kind === "suggest")
+    return SUG.items.map(it => { const t = byPath.get(it.path); return t && {...t, why: it.why.join(" · ")}; });
   if (src.kind === "playlist") return (LIB.playlists.find(p => p.id === src.id)?.tracks || []).map(i => byId.get(i));
   if (src.kind === "crate") return (LIB.crates.find(c => c.id === src.id)?.tracks || []).map(i => byId.get(i));
   if (src.kind === "folder") return LIB.tracks.filter(t => t.path.startsWith(src.id + "/"));
@@ -541,8 +593,8 @@ function refresh(push) {
   fillSelect($("key"), counts(base, "key"), L("All keys"));
   view = sorted(applyFilters(base));
   $("count").textContent = L("{n} tracks", {n: view.length});
-  renderHead(); renderRows();
-  if (push) schedulePush();
+  renderHead(); renderRows(); renderSugbar();
+  if (push && src.kind !== "suggest") schedulePush();  // suggestions change by themselves: sent on request only
 }
 
 function viewName() {
@@ -575,7 +627,7 @@ $("reloadLib").onclick = async () => { await api("/api/reload-library", {}); awa
 
 // ---- table --------------------------------------------------------------
 function renderHead() {
-  $("head").innerHTML = COLS.map(c => `<th class="${c.cls || ""}${sort.k === c.k ? " sorted" : ""}" data-k="${c.k}">${c.t}${
+  $("head").innerHTML = cols().map(c => `<th class="${c.cls || ""}${sort.k === c.k ? " sorted" : ""}" data-k="${c.k}">${c.t}${
     sort.k === c.k ? (sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("");
 }
 $("head").addEventListener("click", e => {
@@ -602,7 +654,7 @@ function renderRows() {
     const marks = (c || []).map(n => `<span class="mark" style="background:${pcolor(n)}" title="${L("player {n} selection", {n})}">${n}</span>`).join("")
       + (l ? `<span title="${L("loaded on player {n}", {n: l.join(", ")})}">▶</span>` : "");
     const style = c ? ` style="--pc:${pcolor(c[0])}"` : "";
-    return `<tr data-i="${i}" draggable="true" class="${c ? "cursor" : ""}${l ? " loaded" : ""}"${style}>` + COLS.map(col => {
+    return `<tr data-i="${i}" draggable="true" class="${c ? "cursor" : ""}${l ? " loaded" : ""}"${style}>` + cols().map(col => {
       if (col.k === "cover") return `<td class="cover"><img loading="lazy" src="${coverUrl(t.path)}" alt=""></td>`;
       let v = col.k === "marks" ? marks : col.k === "duration" ? fmtDur(t.duration) : col.k === "bpm" ? (t.bpm || "")
             : col.k === "played" ? (t.played || "") : esc(t[col.k]);
@@ -732,6 +784,8 @@ async function pollPlayers() {
   if (players.length && !players.some(p => targets.has(p.player)) && !localStorage.targets) {
     targets.add(players[0].player); localStorage.targets = JSON.stringify([...targets]); schedulePush();
   }
+  const loads = players.map(p => p.loaded || "").join("|");
+  if (loads !== sugLoads) { sugLoads = loads; loadSuggest(); }  // a track was loaded: new suggestions
   const s = JSON.stringify(players);
   if (s !== lastPlayers) {
     lastPlayers = s; renderPlayers(); renderRows();
@@ -746,9 +800,29 @@ async function pollPlayers() {
   }
 }
 
+// ---- suggestions -------------------------------------------------------
+async function loadSuggest() {
+  clearTimeout(sugTimer);
+  try { SUG = await api("/api/suggest?n=30"); } catch { return; }
+  const n = document.querySelector('.src[data-kind="suggest"] .n');
+  if (n) n.textContent = SUG.items.length;
+  if (src.kind === "suggest") refresh(false); else renderSugbar();
+  if (SUG.lastfm === "fetching") sugTimer = setTimeout(loadSuggest, 1500);
+}
+function renderSugbar() {
+  $("sugbar").classList.toggle("on", src.kind === "suggest");
+  const s = SUG.seed;
+  $("sugSeed").innerHTML = s ? `${L("For")}: <b>${esc(s.title)}</b> — ${esc(s.artist)}${s.bpm ? " · " + s.bpm + " BPM" : ""}${s.key ? " · " + esc(s.key) : ""}`
+                             : L("Load a track on a player to get suggestions");
+  $("sugState").textContent = {fetching: L("asking Last.fm…"), offline: L("Last.fm unreachable: cache and library only"),
+    nokey: L("no Last.fm key: from your playlists, BPM and key"), ok: "", idle: ""}[SUG.lastfm] || "";
+}
+$("sugSend").onclick = () => { lastPushed = ""; pushView(); toast(L("Suggestions sent to the players")); };
+
 async function loadLibrary() {
   LIB = await api("/api/library");
   byId = new Map(LIB.tracks.map(t => [t.id, t]));
+  byPath = new Map(LIB.tracks.map(t => [t.path, t]));
   LIB.tracks.sort((a, b) => (a.artist + a.title).localeCompare(b.artist + b.title, "it", {sensitivity: "base"}));
   renderSources(); refresh(false);
 }

@@ -100,6 +100,22 @@ Open <http://localhost:8477> while the server runs (localhost only; `--ui-port 0
 
 The UI is in English, or Italian if your browser asks for it (`?lang=en` / `?lang=it` to force).
 
+### Suggestions
+
+**✦ Suggested** in the sidebar lists tracks from your library to play after the one loaded last, each with the
+reason: similar on Last.fm, next to it in one of your playlists (history included), BPM and harmonically
+compatible key (Camelot). Tracks already loaded are left out. Suggestions are not sent to the players by
+themselves: use **Send to players**.
+
+Last.fm is optional. Without it, suggestions come from your playlists, BPM and key. To use it, get a free API key at
+<https://www.last.fm/api/account/create> and save it in `~/.config/sclink/lastfm.key`. Artist and title of the
+tracks you load are then sent to Last.fm. Answers are cached for 90 days in `~/.cache/sclink`, so at a gig
+without internet the cache is used. To fill it for the whole library at home:
+
+```sh
+sclink suggest-cache --root ~/Music
+```
+
 ### Now playing and OBS
 
 <http://localhost:8477/nowplaying> shows both decks: cover, title, artist, album, BPM, key, and which one is on air.

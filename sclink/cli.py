@@ -176,9 +176,49 @@ def cmd_pclink_status(args) -> int:
     return 0
 
 
+def cmd_suggest_cache(args) -> int:
+    import time as _time
+
+    from .pclink.browser import Library
+    from .pclink.suggest import LastFm, cache_dir, lastfm_key
+
+    key = lastfm_key()
+    if not key:
+        print("No Last.fm API key: get one at https://www.last.fm/api/account/create and save it in "
+              "~/.config/sclink/lastfm.key (or set SCLINK_LASTFM_KEY)", file=sys.stderr)
+        return 1
+    lib = Library([Path(r).expanduser() for r in args.root], Path(args.mixxx_db).expanduser() if args.mixxx_db else None)
+    lf = LastFm(key, cache_dir() / "lastfm.sqlite")
+    tracks = [t for t in lib.all_tracks() if t.artist]
+    if args.limit:
+        tracks = tracks[: args.limit]
+    queued = 0
+    for t in tracks:
+        for st in (lf.want("track.getsimilar", t.artist, t.title), lf.want("artist.getsimilar", t.artist)):
+            queued += st == "fetching"
+    print(f"{len(tracks)} tracks, {queued} Last.fm requests to make (about {queued * 0.35 / 60:.0f} min)")
+    total = queued
+    while lf.busy():
+        left = lf.jobs.qsize()
+        print(f"\r{total - left}/{total}", end="", flush=True)
+        if _time.time() < lf.offline_until:
+            print("\nLast.fm unreachable, stopping; run again later to continue", file=sys.stderr)
+            return 1
+        _time.sleep(2)
+    print(f"\rdone: cache in {cache_dir() / 'lastfm.sqlite'}")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="sclink", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    sg = sub.add_parser("suggest-cache", help="fetch Last.fm similar tracks/artists for the whole library ahead "
+                                                "of time, so suggestions work at a gig without internet")
+    sg.add_argument("--root", action="append", required=True, help="music folder shared with the players (repeatable)")
+    sg.add_argument("--mixxx-db", help="Mixxx database (default ~/.mixxx/mixxxdb.sqlite)")
+    sg.add_argument("--limit", type=int, default=0, help="stop after this many tracks (0 = all)")
+    sg.set_defaults(func=cmd_suggest_cache)
 
     d = sub.add_parser("dump", help="dump an Engine 1.x library (USB drive or folder containing DENONDJ2)")
     d.add_argument("source", help="drive mount point or DENONDJ2 folder")
