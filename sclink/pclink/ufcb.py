@@ -190,6 +190,16 @@ class UfcbServer:
         out = self._handle(s, cmd, params)
         return struct.pack(">HHI", player_no, cmd, len(out)) + out
 
+    def share_cursor(self, s: PlayerSession):
+        """Players showing the same list chosen on the computer share one cursor."""
+        b = s.browser
+        if b is None or not b.pinned or b.selected_track() is None:
+            return
+        for o in self.players.values():
+            if o is not s and o.browser is not None and o.browser.same_list(b) \
+                    and o.browser.track_index != b.track_index:
+                o.browser.set_index(b.track_index)
+
     def _prune(self):
         """Forget sessions silent for a while (a linked player sends Status every ~50 ms)."""
         now = time.monotonic()
@@ -258,6 +268,7 @@ class UfcbServer:
                 b.window(p[0])
             elif cmd == CMD_SCROLL:
                 b.scroll(p[0] != 0)
+                self.share_cursor(s)
             elif cmd == CMD_ENTER:
                 t = b.enter(p[0])
                 if t is not None and s.play_state == PLAY_STATE_PLAY:

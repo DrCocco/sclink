@@ -231,6 +231,12 @@ class Browser:
         self.track_index = max(0, index)
         self._changed()
 
+    def same_list(self, other: "Browser") -> bool:
+        """Both show the same list chosen on the computer (their cursors are kept together)."""
+        return (self.pinned and other.pinned and self.active == W_TRACKS and other.active == W_TRACKS
+                and self.source is not None and other.source is not None
+                and self.source.name == other.source.name and self.source.tracks == other.source.tracks)
+
     def state(self) -> dict:
         sel = self.selected_track()
         return {"window": self.active, "source": self.source.name if self.source else None,

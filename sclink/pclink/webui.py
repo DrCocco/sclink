@@ -222,15 +222,18 @@ def _handle(srv, method: str, path: str, query: dict, body: bytes):
         lib = srv.library
         tracks = [lib.track_for_path(Path(p)) for p in req.get("paths", []) if p in lib._by_path]
         hit = _sessions(srv, req.get("players"))
+        lead = None
         for s in hit:
             if s.browser is not None:
-                s.browser.set_view(req.get("name") or "PC", tracks)
+                s.browser.set_view(req.get("name") or "PC", tracks, None if lead is None else lead.browser.track_index)
+                lead = lead or s
         log.info("view %r (%d tracks) -> players %s", req.get("name"), len(tracks), [s.player_no for s in hit])
         return _json({"ok": True, "players": [s.player_no for s in hit]})
     if path == "/api/cursor":
         for s in _sessions(srv, [req.get("player")]):
             if s.browser is not None:
                 s.browser.set_index(int(req.get("index", 0)))
+                srv.ufcb.share_cursor(s)
         return _json({"ok": True})
     if path == "/api/load":
         p = Path(req.get("path", ""))
@@ -723,7 +726,7 @@ $("players").addEventListener("click", e => {
   lastPushed = ""; renderPlayers(); schedulePush();
 });
 
-let lastPlayers = "";
+let lastPlayers = "", lastCursor = "";
 async function pollPlayers() {
   try { players = await api("/api/players"); } catch { players = []; }
   if (players.length && !players.some(p => targets.has(p.player)) && !localStorage.targets) {
@@ -733,10 +736,13 @@ async function pollPlayers() {
   if (s !== lastPlayers) {
     lastPlayers = s; renderPlayers(); renderRows();
     const p = players.find(p => targets.has(p.player) && playerOnView(p));
-    if (p) {
+    // follow the cursor only when it moves (knob, click), so the table can be scrolled freely
+    const cursor = p ? `${p.browser.source}|${p.browser.index}` : "";
+    if (p && cursor !== lastCursor) {
       document.querySelector(`tr[data-i="${p.browser.index}"]`)?.scrollIntoView({block: "nearest"});
       if (!$("rows").matches(":hover")) preview(view[p.browser.index]);
     }
+    lastCursor = cursor;
   }
 }
 

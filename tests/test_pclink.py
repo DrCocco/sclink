@@ -143,3 +143,48 @@ def test_webui_view_and_load(tmp_path):
     assert s.browser.selected_track().path == b
     st, _, out = webui.handle(srv, "GET", "/api/players", {}, b"")
     assert _json.loads(out)[0]["browser"]["index"] == 0
+
+
+def test_players_share_one_cursor_on_a_pc_list(tmp_path):
+    import json as _json
+
+    from sclink.pclink import webui
+    from sclink.pclink.browser import Browser
+
+    class Lib:
+        roots = [tmp_path]
+        db = tmp_path / "none.sqlite"
+        _by_id = {}
+
+        def __init__(self, paths):
+            self._by_path = {p: TrackInfo(path=p, title=Path(p).stem) for p in paths}
+
+        def track_for_path(self, p):
+            return self._by_path[str(p)]
+
+        def all_tracks(self):
+            return list(self._by_path.values())
+
+    paths = [str(tmp_path / f"{i}.mp3") for i in range(5)]
+    lib = Lib(paths)
+    srv = type("S", (), {})()
+    srv.library = lib
+    srv.ufcb = UfcbServer(lib, hotlist_dir=tmp_path)
+    for n in (1, 2):
+        srv.ufcb.handle(struct.pack(">HHI", n, 2, 24) + bytes([20, 0, 0, 0, 2, 1, 0, 0]) + b"\0" * 16,
+                        (f"169.254.0.{n}", 1))
+    s1, s2 = srv.ufcb.players[("169.254.0.1", 1)], srv.ufcb.players[("169.254.0.2", 2)]
+    for s in (s1, s2):
+        s.browser = Browser(lib)
+    s2.browser.track_index = 3  # player 2 was somewhere else before
+    webui.handle(srv, "POST", "/api/view", {}, _json.dumps({"players": [1, 2], "name": "Set", "paths": paths}).encode())
+    assert s1.browser.track_index == s2.browser.track_index == 0  # same start row
+    scroll_down = struct.pack(">HHI", 1, 4, 8) + bytes([8, 0, 0, 9, 1, 0, 0, 0])
+    srv.ufcb.handle(scroll_down, ("169.254.0.1", 1))
+    srv.ufcb.handle(scroll_down, ("169.254.0.1", 1))
+    assert s1.browser.track_index == s2.browser.track_index == 2  # the knob of player 1 moves player 2 too
+    webui.handle(srv, "POST", "/api/cursor", {}, _json.dumps({"player": 2, "index": 4}).encode())
+    assert s1.browser.track_index == 4  # a click for player 2 moves player 1 too
+    s2.browser.set_view("Other", lib.all_tracks()[:2])  # player 2 now shows a different list
+    srv.ufcb.handle(struct.pack(">HHI", 1, 4, 8) + bytes([8, 0, 0, 8, 0, 0, 0, 0]), ("169.254.0.1", 1))
+    assert s1.browser.track_index == 3 and s2.browser.track_index == 0  # ...and is no longer moved
