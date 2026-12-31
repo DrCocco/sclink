@@ -294,6 +294,40 @@ def cmd_memo(args) -> int:
     return 1 if failed else 0
 
 
+def cmd_energy(args) -> int:
+    import os
+    import shutil
+    from concurrent.futures import ProcessPoolExecutor
+
+    from . import energy
+
+    if not shutil.which("ffmpeg"):
+        print("ffmpeg is needed (it decodes the audio)", file=sys.stderr)
+        return 1
+    store = energy.Store()
+    items = energy.todo([Path(r).expanduser().resolve() for r in args.root], store, tuple(args.exclude or ()))
+    if args.limit:
+        items = items[: args.limit]
+    workers = args.jobs or max(1, (os.cpu_count() or 2) * 3 // 4)
+    print(f"{len(items)} tracks to analyse ({workers} at once); stop with Ctrl+C and run again to continue")
+    done = failed = 0
+    try:
+        with ProcessPoolExecutor(workers) as ex:
+            for path, size, mtime, f, err in ex.map(energy.work, items, chunksize=4):
+                store.put(path, size, mtime, f)
+                done += 1
+                if err:
+                    failed += 1
+                if done % 20 == 0 or done == len(items):
+                    print(f"\r{done}/{len(items)}", end="", flush=True)
+    except KeyboardInterrupt:
+        print("\nstopped; run again to continue", file=sys.stderr)
+        return 1
+    print(f"\n{done} analysed, {failed} unreadable; energy levels: {len(store.all())} tracks "
+          "(the web UI picks them up by itself)")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="sclink", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -374,6 +408,13 @@ def main(argv=None) -> int:
                     "(e.g. after changing cues in Mixxx); files written by Engine are never touched")
     mm.add_argument("--jobs", type=int, default=0, help="tracks analysed at once (default: half the CPU cores)")
     mm.set_defaults(func=cmd_memo)
+
+    en = sub.add_parser("energy", help="analyse the energy (1-5) of every track, for the web UI and suggestions")
+    en.add_argument("--root", action="append", required=True, help="music folder (repeatable)")
+    en.add_argument("--exclude", action="append", help="leave out paths containing this text (repeatable)")
+    en.add_argument("--limit", type=int, default=0, help="at most this many tracks")
+    en.add_argument("--jobs", type=int, default=0, help="tracks analysed at once (default: 3/4 of the CPU cores)")
+    en.set_defaults(func=cmd_energy)
 
     for name, help_ in (
         ("export-usb", "build an Engine Target on a USB drive from Mixxx (TODO)"),

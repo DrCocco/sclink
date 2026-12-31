@@ -106,6 +106,11 @@ def library_json(srv) -> dict:
     lib = srv.library
     ids = lib._by_id
     tracks, playlists, crates = [], [], []
+    try:
+        energy_of = suggest.get(srv).energy()
+    except Exception:
+        log.exception("energy levels")
+        energy_of = {}
     if lib.db.exists():
         con = sqlite3.connect(f"file:{lib.db}?mode=ro", uri=True)
         try:
@@ -117,7 +122,8 @@ def library_json(srv) -> dict:
                     continue
                 tracks.append({"id": tid, "path": t.path, "title": t.title, "artist": t.artist, "album": t.album,
                                "genre": t.genre, "bpm": t.bpm, "key": key or "", "year": year or "",
-                               "duration": round(dur or 0), "rating": rating or 0, "played": played or 0})
+                               "duration": round(dur or 0), "rating": rating or 0, "played": played or 0,
+                               "energy": energy_of.get(tid, 0)})
             for pid, name in con.execute("SELECT id, name FROM Playlists WHERE hidden = 0 ORDER BY name COLLATE NOCASE"):
                 tl = [r[0] for r in con.execute(
                     "SELECT track_id FROM PlaylistTracks WHERE playlist_id = ? ORDER BY position", (pid,)) if r[0] in ids]
@@ -241,7 +247,9 @@ def _handle(srv, method: str, path: str, query: dict, body: bytes):
             n = max(1, min(int((query.get("n") or ["25"])[0]), 100))
         except ValueError:
             n = 25
-        return _json(suggest.get(srv).suggest(seed, n, exclude=set(loads)))
+        mode = (query.get("energy") or ["same"])[0]
+        return _json(suggest.get(srv).suggest(seed, n, exclude=set(loads),
+                                              energy=mode if mode in suggest.ENERGY_STEP else "same"))
     if method == "GET" and path == "/api/cover":
         p = (query.get("path") or [""])[0]
         if p not in srv.library._by_path:
@@ -297,6 +305,9 @@ const IT = {
   "Choose the now playing options and get the address for OBS": "Scegli le opzioni del now playing e copia l'indirizzo per OBS", "no player linked": "nessun lettore collegato",
   "Search title, artist, album…": "Cerca titolo, artista, album…", "All genres": "Tutti i generi", "from": "da", "to": "a",
   "All keys": "Tutte le key", "Clear": "Azzera", "Re-read the Mixxx database": "Rilegge il database di Mixxx",
+  "Energy": "Energia", "Any energy": "Ogni energia", "Energy: 1 calm … 5 peak time": "Energia: 1 calma … 5 picco",
+  "Energy of the suggestions": "Energia dei suggerimenti", "Calmer: a step down": "Calma: un gradino sotto",
+  "Same energy": "Stessa energia", "Lift: a step up": "Alza: un gradino sopra",
   "Title": "Titolo", "Artist": "Artista", "Genre": "Genere", "Time": "Durata", "Played": "Suonata",
   "All tracks": "Tutte le tracce", "Library": "Libreria", "none": "nessuna", "Folders": "Cartelle",
   "{n} tracks": "{n} tracce", "Mixxx library re-read": "Libreria di Mixxx riletta",
@@ -416,6 +427,12 @@ tr.loaded td.title { font-weight: 600; }
 #sugState { color: var(--dim); font-size: 12px; margin-left: auto; }
 #sugbar button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
                  padding: 4px 10px; cursor: pointer; }
+td.energy span { display: inline-block; min-width: 22px; text-align: center; border-radius: 4px; font-weight: 700;
+                 color: #111; font-size: 12px; }
+.en1 { background: #4f7bd9; } .en2 { background: #4fb3c9; } .en3 { background: #8fcf6a; } .en4 { background: #f0b74a; }
+.en5 { background: #f0605a; }
+#sugEnergy { display: inline-flex; gap: 4px; align-items: center; }
+#sugEnergy button.on { border-color: var(--text); background: var(--line); }
 td.why { color: var(--dim); font-size: 12px; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 td.cover { width: 40px; padding: 2px 4px 2px 0; }
 td.cover img { width: 30px; height: 30px; border-radius: 3px; object-fit: cover; display: block; background: var(--panel2); }
@@ -449,11 +466,18 @@ tbody tr[draggable] { cursor: grab; }
   <label>BPM <input class="bpm" id="bpmMin" type="number" min="0" data-lp="from"> –
     <input class="bpm" id="bpmMax" type="number" min="0" data-lp="to"></label>
   <select id="key"><option value="">All keys</option></select>
+  <select id="energy" data-lt="Energy: 1 calm … 5 peak time"><option value="">Any energy</option>
+    <option value="1">⚡1</option><option value="2">⚡2</option><option value="3">⚡3</option><option value="4">⚡4</option>
+    <option value="5">⚡5</option><option value="-2">⚡1–2</option><option value="+4">⚡4–5</option></select>
   <button id="reset" data-l="Clear">Clear</button>
   <button id="reloadLib" data-lt="Re-read the Mixxx database">↻ Mixxx</button>
   <span id="count"></span>
 </div>
-<main><div id="sugbar"><span id="sugSeed"></span><span id="sugState"></span>
+<main><div id="sugbar"><span id="sugSeed"></span>
+  <span id="sugEnergy" data-lt="Energy of the suggestions"><span data-l="Energy">Energy</span>
+    <button data-mode="down" data-lt="Calmer: a step down">↓</button><button data-mode="same" data-lt="Same energy">=</button>
+    <button data-mode="up" data-lt="Lift: a step up">↑</button></span>
+  <span id="sugState"></span>
 </div><table>
   <thead><tr id="head"></tr></thead>
   <tbody id="rows"></tbody>
@@ -467,6 +491,7 @@ const COLS = [
   {k: "marks", t: "", cls: "marks", nosort: true}, {k: "cover", t: "", cls: "cover", nosort: true},
   {k: "title", t: L("Title"), cls: "title"}, {k: "artist", t: L("Artist")}, {k: "album", t: "Album"},
   {k: "genre", t: L("Genre")}, {k: "bpm", t: "BPM", cls: "num"}, {k: "key", t: "Key"},
+  {k: "energy", t: "⚡", cls: "num energy"},
   {k: "duration", t: L("Time"), cls: "num"}, {k: "played", t: L("Played"), cls: "num"},
   {k: "why", t: L("Why"), cls: "why", suggest: true},
 ];
@@ -583,9 +608,10 @@ function counts(list, k) {
 
 function applyFilters(list) {
   const q = $("q").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const g = $("genre").value, k = $("key").value;
+  const g = $("genre").value, k = $("key").value, ev = $("energy").value;
+  const en = t => !ev || (ev === "-2" ? t.energy && t.energy <= 2 : ev === "+4" ? t.energy >= 4 : t.energy === Number(ev));
   const lo = Number($("bpmMin").value) || 0, hi = Number($("bpmMax").value) || 0;
-  return list.filter(t => t && (!g || t.genre === g) && (!k || t.key === k) && (!lo || t.bpm >= lo) && (!hi || t.bpm <= hi)
+  return list.filter(t => t && en(t) && (!g || t.genre === g) && (!k || t.key === k) && (!lo || t.bpm >= lo) && (!hi || t.bpm <= hi)
     && q.every(w => (t.title + " " + t.artist + " " + t.album).toLowerCase().includes(w)));
 }
 
@@ -615,6 +641,7 @@ function viewName() {
   if ($("genre").value) f.push($("genre").value);
   if ($("bpmMin").value || $("bpmMax").value) f.push(`${$("bpmMin").value || ""}-${$("bpmMax").value || ""} BPM`);
   if ($("key").value) f.push($("key").value);
+  if ($("energy").value) f.push("⚡" + $("energy").selectedOptions[0].textContent.slice(1));
   if ($("q").value.trim()) f.push(`"${$("q").value.trim()}"`);
   return src.name + (f.length ? " · " + f.join(" · ") : "");
 }
@@ -633,9 +660,9 @@ async function pushView() {
   pollPlayers();
 }
 
-for (const id of ["q", "genre", "key", "bpmMin", "bpmMax"])
+for (const id of ["q", "genre", "key", "energy", "bpmMin", "bpmMax"])
   $(id).addEventListener("input", () => refresh(true));
-$("reset").onclick = () => { for (const id of ["q", "genre", "key", "bpmMin", "bpmMax"]) $(id).value = ""; refresh(true); };
+$("reset").onclick = () => { for (const id of ["q", "genre", "key", "energy", "bpmMin", "bpmMax"]) $(id).value = ""; refresh(true); };
 $("reloadLib").onclick = async () => { await api("/api/reload-library", {}); await loadLibrary(); toast(L("Mixxx library re-read")); };
 
 // ---- table --------------------------------------------------------------
@@ -670,7 +697,8 @@ function renderRows() {
     return `<tr data-i="${i}" draggable="true" class="${c ? "cursor" : ""}${l ? " loaded" : ""}"${style}>` + cols().map(col => {
       if (col.k === "cover") return `<td class="cover"><img loading="lazy" src="${coverUrl(t.path)}" alt=""></td>`;
       let v = col.k === "marks" ? marks : col.k === "duration" ? fmtDur(t.duration) : col.k === "bpm" ? (t.bpm || "")
-            : col.k === "played" ? (t.played || "") : esc(t[col.k]);
+            : col.k === "played" ? (t.played || "")
+            : col.k === "energy" ? (t.energy ? `<span class="en${t.energy}">${t.energy}</span>` : "") : esc(t[col.k]);
       return `<td class="${col.cls || ""}" title="${col.k === "marks" ? "" : esc(t[col.k])}">${v}</td>`;
     }).join("") + "</tr>";
   });
@@ -822,7 +850,7 @@ async function loadSuggest() {
   clearTimeout(sugTimer);
   if (!sugPath) return;
   const asked = sugPath;
-  let r; try { r = await api("/api/suggest?n=30&path=" + encodeURIComponent(asked)); } catch { return; }
+  let r; try { r = await api(`/api/suggest?n=30&energy=${sugMode}&path=` + encodeURIComponent(asked)); } catch { return; }
   if (asked !== sugPath) return;  // a newer request
   SUG = r;
   const n = document.querySelector('.src[data-kind="suggest"] .n');
@@ -830,10 +858,17 @@ async function loadSuggest() {
   if (src.kind === "suggest") refresh(SUG.lastfm !== "fetching"); else renderSugbar();
   if (SUG.lastfm === "fetching") sugTimer = setTimeout(loadSuggest, 1500);
 }
+let sugMode = ["down", "same", "up"].includes(localStorage.sugMode) ? localStorage.sugMode : "same";
+$("sugEnergy").addEventListener("click", e => {
+  const b = e.target.closest("[data-mode]"); if (!b) return;
+  sugMode = localStorage.sugMode = b.dataset.mode; renderSugbar();
+  if (sugPath) loadSuggest();
+});
 function renderSugbar() {
   $("sugbar").classList.toggle("on", src.kind === "suggest");
+  for (const b of document.querySelectorAll("#sugEnergy [data-mode]")) b.classList.toggle("on", b.dataset.mode === sugMode);
   const s = SUG.seed;
-  $("sugSeed").innerHTML = s ? `${L("For")}: <b>${esc(s.title)}</b> — ${esc(s.artist)}${s.bpm ? " · " + s.bpm + " BPM" : ""}${s.key ? " · " + esc(s.key) : ""}`
+  $("sugSeed").innerHTML = s ? `${L("For")}: <b>${esc(s.title)}</b> — ${esc(s.artist)}${s.bpm ? " · " + s.bpm + " BPM" : ""}${s.key ? " · " + esc(s.key) : ""}${s.energy ? " · ⚡" + s.energy : ""}`
                              : (SUG.lastfm === "fetching" ? "" : L("Press ✦ Suggest on a deck to get tracks to play after its track"));
   const src_ = SUG.source || "ListenBrainz";
   $("sugState").textContent = {fetching: L("asking {s}…", {s: src_}), offline: L("{s} unreachable: cache and library only", {s: src_}),

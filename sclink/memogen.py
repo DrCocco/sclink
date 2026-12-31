@@ -48,8 +48,8 @@ class Audio:
     first_sound: float  # seconds
 
 
-def decode(path: Path) -> np.ndarray:
-    r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(SR),
+def decode(path: Path, rate: int = SR) -> np.ndarray:
+    r = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(rate),
                         "-f", "f32le", "-"], capture_output=True, timeout=300)
     if r.returncode or not r.stdout:
         raise RuntimeError(r.stderr.decode(errors="replace").strip()[-200:] or "ffmpeg failed")

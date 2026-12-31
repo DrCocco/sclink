@@ -118,3 +118,24 @@ def test_listenbrainz_similar_artists_and_tracks(tmp_path, monkeypatch):
     assert lf._listenbrainz("track.getsimilar", "Burnski", "Me and You") == [
         {"artist": "Justice", "title": "D.A.N.C.E.", "match": 1.0}]
     assert calls == ["acr-lookup", "similar-artists", "similar-recordings"]  # the lookup is cached
+
+
+def test_style_families():
+    f = suggest.family
+    assert f("Tech House") == f("Deep House") == f("Funky / Groove / Jackin' House") == "house"
+    assert f("Italodisco") == f("Indie Dance / Nu Disco") == "disco"
+    assert f("Dance/elettronica") == f("Dance") == f("Electronic") == "electronic"
+    assert f("Musica per bambini") == f("Natale") == "kids"
+    assert f("Other") is None and f("") is None and f("General Unclassifiable") is None
+    s = suggest.style_score
+    assert s("house", "house") == 1 and s("house", "electronic") == 0.8 and s("pop", "electronic") == suggest.UNRELATED
+    assert s("house", "pop") == suggest.UNRELATED and s("house", "disco") > 0.5 and s(None, "pop") == suggest.UNKNOWN
+
+
+def test_energy_modes():
+    e = suggest.energy_score
+    assert e(3, 3, "same") == 1 and e(3, 4, "same") == 0.7 and e(3, 5, "same") == 0.4
+    assert e(3, 4, "up") == 1 and e(3, 3, "up") == 0.7 and e(3, 2, "up") == 0.25
+    assert e(3, 2, "down") == 1 and e(3, 4, "down") == 0.25
+    assert e(5, 5, "up") == 1  # already at the top
+    assert e(None, 3) == e(3, None) == 0.8

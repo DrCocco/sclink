@@ -5,7 +5,9 @@ Signals, combined into one score per candidate:
   are cached on disk, so suggestions keep working at a gig without internet.
 - The user's playlists: tracks placed next to the seed (or in the same list) in Mixxx playlists, history included.
 - Mixability: BPM close to the seed (half/double time allowed) and a harmonically compatible key (Camelot wheel).
-- Same genre: a small bonus.
+- Style: the genre tag grouped in families (house, techno, disco, pop, rock…); a track without a usable genre takes
+  its artist's most common family. Unrelated styles are pushed far down, so a house track gets house, not pop.
+- Energy (1-5, from `sclink energy`): the same level as the seed, or a step down / up when asked.
 
 Network calls never run on the server's event loop: a worker thread fetches Last.fm in the background and the web
 UI polls until the answer is there. This module is reloaded by `sclink pclink reload`.
@@ -49,6 +51,80 @@ def lastfm_key() -> str | None:
         f = config_dir() / "lastfm.key"
         k = f.read_text().strip() if f.is_file() else ""
     return k or None
+
+
+# -- style families -------------------------------------------------------------------------------------------
+
+# (family, pattern on the lower-case genre), first match wins: specific styles before the generic words
+FAMILIES = [
+    ("kids", r"bambini|children|kids|natale|christmas|xmas|showtunes|musical"),
+    ("soundtrack", r"soundtrack|colonn[ae] sonor|score"),
+    ("dnb", r"drum ?(and|&|'?n'?) ?bass|jungle|dnb|dubstep|breakbeat|breaks"),
+    ("trance", r"trance|psy"),
+    ("techno", r"techno|minimal|industrial|\bebm\b"),
+    ("house", r"house|deep tech|jackin|garage|afro house"),
+    ("disco", r"disco|italo|funk|boogie|nu.?jazz|acid jazz"),
+    ("chill", r"ambient|ambiente|chill|lounge|downtempo|lo.?fi|new ?age|easy listening|trip.?hop|balearic"),
+    ("dancepop", r"eurodance|electro.?pop|synth.?pop|dance.?pop|\bedm\b"),
+    ("electronic", r"electr|elettr|dance"),  # "Dance", "Dance/elettronica": iTunes' generic tags
+    ("urban", r"hip.?hop|rap\b|r&b|rnb|soul|urban|trap\b|afrobeat"),
+    ("reggae", r"reggae|dub\b|ska\b|dancehall"),
+    ("latin", r"latin|salsa|tropical|reggaeton|brasil|mpb|cumbia|spagnol"),
+    ("jazz", r"jazz|swing|blues|fusion|big band"),
+    ("rock", r"rock|metal|punk|grunge|indie|alternativ|new wave|guitar"),
+    ("pop", r"pop|cantautor|singer|songwriter|anni [0-9]|italian"),
+    ("world", r"world|mondo|europa|folk|international|internazional|percussion"),
+    ("classical", r"classic|classica|opera|orchestr"),
+]
+_FAMILIES = [(f, re.compile(p)) for f, p in FAMILIES]
+# families that mix well together (both ways); "electronic" is the generic tag of every electronic style
+RELATED = {
+    frozenset(("house", "techno")): 0.75, frozenset(("house", "disco")): 0.8, frozenset(("house", "dancepop")): 0.6,
+    frozenset(("disco", "dancepop")): 0.7, frozenset(("disco", "urban")): 0.6, frozenset(("disco", "pop")): 0.55,
+    frozenset(("dancepop", "pop")): 0.75, frozenset(("techno", "trance")): 0.6, frozenset(("house", "chill")): 0.45,
+    frozenset(("pop", "rock")): 0.5, frozenset(("urban", "reggae")): 0.55, frozenset(("jazz", "urban")): 0.5,
+    frozenset(("latin", "world")): 0.6, frozenset(("latin", "pop")): 0.5, frozenset(("chill", "jazz")): 0.45,
+    frozenset(("techno", "dnb")): 0.45, frozenset(("house", "latin")): 0.4,
+}
+ELECTRONIC = {"house", "techno", "disco", "dancepop", "trance", "dnb", "chill"}
+UNRELATED = 0.2  # style factor for families that do not go together
+UNKNOWN = 0.7  # one of the two has no style
+
+
+def family(genre: str) -> str | None:
+    g = (genre or "").lower().strip()
+    if not g or g in ("other", "misc", "genre", "tutte", "sconosciuto", "unknown") or "unclassifiable" in g:
+        return None
+    for f, rx in _FAMILIES:
+        if rx.search(g):
+            return f
+    return None
+
+
+def style_score(a: str | None, b: str | None) -> float:
+    if a is None or b is None:
+        return UNKNOWN
+    if a == b:
+        return 1.0
+    if "electronic" in (a, b):
+        other = b if a == "electronic" else a
+        return 0.8 if other in ELECTRONIC else UNRELATED
+    return RELATED.get(frozenset((a, b)), UNRELATED)
+
+
+# -- energy ----------------------------------------------------------------------------------------------------
+
+ENERGY_STEP = {"down": -1, "same": 0, "up": 1}
+
+
+def energy_score(seed: int | None, cand: int | None, mode: str = "same") -> float:
+    """How well a track's energy level (1-5) fits: the seed's level, or a step down / up from it."""
+    if not seed or not cand:
+        return 0.8
+    target = min(5, max(1, seed + ENERGY_STEP.get(mode, 0)))
+    if mode == "up" and cand < seed or mode == "down" and cand > seed:
+        return 0.25  # the wrong way
+    return {0: 1.0, 1: 0.7, 2: 0.4}.get(abs(cand - target), 0.2)
 
 
 # -- text matching ----------------------------------------------------------------------------------------------
@@ -307,7 +383,11 @@ class Suggester:
     def _index(self):
         """Per-track key/genre and lookup tables, rebuilt when the library is reloaded."""
         lib = self.library
-        stamp = (id(lib._by_id), len(lib._by_id), lib.db.stat().st_mtime if lib.db.exists() else 0)
+        from .. import energy as _e
+
+        ep = _e.db_path()
+        stamp = (id(lib._by_id), len(lib._by_id), lib.db.stat().st_mtime if lib.db.exists() else 0,
+                 ep.stat().st_mtime if ep.exists() else 0)
         if self._indexed_for == stamp:
             return
         self.id_of = {t.path: i for i, t in lib._by_id.items()}
@@ -321,12 +401,41 @@ class Suggester:
                 con.close()
         self.by_name: dict[tuple[str, str], list[int]] = defaultdict(list)
         self.by_artist: dict[str, list[int]] = defaultdict(list)
+        self.style_of: dict[int, str | None] = {}
         for tid, t in lib._by_id.items():
             a = norm_artist(t.artist)
             self.by_name[(a, norm_title(t.title))].append(tid)
             if a:
                 self.by_artist[a].append(tid)
+            self.style_of[tid] = family(t.genre)
+        # no usable genre: the artist's most common style
+        for a, ids in self.by_artist.items():
+            fams = [self.style_of[i] for i in ids if self.style_of[i]]
+            if fams:
+                top = max(set(fams), key=fams.count)
+                for i in ids:
+                    if self.style_of[i] is None:
+                        self.style_of[i] = top
+        self.energy_of = self._energy()
         self._indexed_for = stamp
+
+    def energy(self) -> dict[int, int]:
+        """Energy level (1-5) per track id."""
+        self._index()
+        return self.energy_of
+
+    def _energy(self) -> dict[int, int]:
+        """Energy level per track id, from `sclink energy`'s store (empty if it was never run)."""
+        try:
+            from .. import energy
+        except ImportError:  # numpy missing
+            return {}
+        path = energy.db_path()
+        if not path.exists():
+            return {}
+        feats = energy.Store(path).all()
+        lv = energy.levels(feats, {t.path: t.bpm for t in self.library._by_id.values()})
+        return {self.id_of[p]: v for p, v in lv.items() if p in self.id_of}
 
     def _playlist_neighbours(self, seed: int) -> dict[int, tuple[float, str]]:
         """Tracks near the seed in the user's playlists: {id: (score 0..1, playlist name)}."""
@@ -356,7 +465,7 @@ class Suggester:
             con.close()
         return out
 
-    def suggest(self, path: str, n: int = 20, exclude: set[str] = frozenset()) -> dict:
+    def suggest(self, path: str, n: int = 20, exclude: set[str] = frozenset(), energy: str = "same") -> dict:
         self._index()
         lib = self.library
         seed_id = self.id_of.get(path)
@@ -365,6 +474,8 @@ class Suggester:
         seed = lib._by_id[seed_id]
         seed_key = self.key_of.get(seed_id, 0)
         seed_artist = norm_artist(seed.artist)
+        seed_style = self.style_of.get(seed_id)
+        seed_energy = self.energy_of.get(seed_id)
 
         # affinity sources: {id: [score, reasons]}
         cand: dict[int, list] = defaultdict(lambda: [0.0, []])
@@ -392,10 +503,14 @@ class Suggester:
             for tid in self.by_artist.get(seed_artist, []):
                 if tid != seed_id and tid not in cand:
                     cand[tid] = [0.3, ["same artist"]]
-            if seed.genre:
+            if seed.genre or seed_style:
                 for tid, t in lib._by_id.items():
-                    if t.genre == seed.genre and tid not in cand and tid != seed_id:
+                    if tid in cand or tid == seed_id:
+                        continue
+                    if seed.genre and t.genre == seed.genre:
                         cand[tid] = [0.12, ["same genre"]]
+                    elif seed_style and self.style_of.get(tid) == seed_style:
+                        cand[tid] = [0.08, ["same style"]]
 
         seen_names = {(seed_artist, norm_title(seed.title))}
         items = []
@@ -407,11 +522,14 @@ class Suggester:
             bs = bpm_score(seed.bpm, t.bpm)
             parts = [x for x in (bs, ks) if x is not None]
             mix = sum(parts) / len(parts) if parts else 0.5
-            score = aff * (1 - MIX_WEIGHT + MIX_WEIGHT * mix) + (0.05 if seed.genre and t.genre == seed.genre else 0)
-            items.append((score, tid, t, reasons, bs, ks))
+            ss = style_score(seed_style, self.style_of.get(tid))
+            es = energy_score(seed_energy, self.energy_of.get(tid), energy)
+            score = (aff * (1 - MIX_WEIGHT + MIX_WEIGHT * mix) + (0.05 if seed.genre and t.genre == seed.genre else 0)) \
+                * ss * es
+            items.append((score, tid, t, reasons, bs, ks, ss, es))
         items.sort(key=lambda x: -x[0])
         out = []
-        for score, tid, t, reasons, bs, ks in items:
+        for score, tid, t, reasons, bs, ks, ss, es in items:
             name = (norm_artist(t.artist), norm_title(t.title))
             if name in seen_names:  # the same song in another file/version
                 continue
@@ -423,8 +541,11 @@ class Suggester:
                 why.append("BPM")
             if ks is not None and ks >= 0.8:
                 why.append("key")
+            if es >= 0.99 and seed_energy:
+                why.append("energy")
             out.append({"path": t.path, "title": t.title, "artist": t.artist, "album": t.album, "genre": t.genre,
                         "bpm": t.bpm, "key": camelot_name(self.key_of.get(tid, 0)), "score": round(score, 3),
+                        "energy": self.energy_of.get(tid), "style": self.style_of.get(tid),
                         "why": why})
             if len(out) >= n:
                 break
@@ -435,7 +556,7 @@ class Suggester:
         else:
             state = "ok"
         return {"seed": {"path": seed.path, "title": seed.title, "artist": seed.artist, "bpm": seed.bpm,
-                         "key": camelot_name(seed_key)}, "items": out, "lastfm": state, "source": self.lastfm.source}
+                         "key": camelot_name(seed_key), "energy": seed_energy, "style": seed_style}, "mode": energy, "items": out, "lastfm": state, "source": self.lastfm.source}
 
 
 def get(srv) -> Suggester:
