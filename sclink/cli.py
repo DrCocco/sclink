@@ -342,7 +342,7 @@ def cmd_styles(args) -> int:
         return 1
     lib = Library([Path(r).expanduser() for r in args.root], Path(args.mixxx_db).expanduser() if args.mixxx_db else None)
     cache = styles.Cache()
-    have = set(cache.all())
+    have = {k for k, b in cache.all().items() if b.get("v") == styles.VERSION}
     seen, todo = set(), []
     excl = [e.lower() for e in args.exclude or ()]
     for t in lib.all_tracks():

@@ -1,4 +1,6 @@
-"""Styles from Discogs (Deep House, Tech House, Italo-Disco, Synth-pop…) for the tracks of the library.
+"""Styles from Discogs (Deep House, Tech House, Italo-Disco, Synth-pop…) for the tracks of the library, and from the
+same answers: label, original year (the earliest release found), a cover image address and popularity (how many
+Discogs users have / want the release).
 
 Needs a Discogs personal access token (free account, Settings → Developers) in ~/.config/sclink/discogs.token or
 SCLINK_DISCOGS_TOKEN. Artist and title of each track are sent to Discogs' database search; the styles of the first
@@ -21,6 +23,7 @@ from pathlib import Path
 URL = "https://api.discogs.com/database/search"
 UA = "sclink/0.1 +https://github.com/DrCocco/sclink"
 SPACING = 1.05  # seconds between requests (60 a minute)
+VERSION = 2  # answers without label/year/cover/popularity are looked up again
 
 
 def token() -> str | None:
@@ -100,17 +103,35 @@ def _get(tok: str, params: dict) -> dict:
 
 
 def search(tok: str, artist: str, title: str) -> dict:
-    """{"styles": [...], "genres": [...]} from the first releases with this artist and track (empty if none)."""
+    """{"styles", "genres", "label", "year", "cover", "have", "want"} from the first releases with this artist and
+    track (empty lists / None if none)."""
     a, t = query_of(artist, title)
     d = _get(tok, {"type": "release", "artist": a, "track": t} if a else {"type": "release", "q": t})
     if a and not d.get("results"):  # tagged differently on Discogs: free text
         time.sleep(SPACING)
         d = _get(tok, {"type": "release", "q": f"{a} {t}"})
-    styles, genres = Counter(), Counter()
-    for i, res in enumerate(d.get("results", [])[:5]):
+    styles, genres, labels = Counter(), Counter(), Counter()
+    res = d.get("results", [])[:5]
+    years = []
+    for i, r in enumerate(res):
         w = 1.0 / (1 + i)  # the first results count most
-        for s in res.get("style") or []:
+        for s in r.get("style") or []:
             styles[s] += w
-        for g in res.get("genre") or []:
+        for g in r.get("genre") or []:
             genres[g] += w
-    return {"styles": [s for s, _ in styles.most_common(6)], "genres": [g for g, _ in genres.most_common(3)]}
+        for lb in (r.get("label") or [])[:1]:
+            if lb and not lb.lower().startswith("not on label"):
+                labels[re.sub(r"\s*\(\d+\)$", "", lb)] += w
+        try:
+            y = int(r.get("year") or 0)
+        except ValueError:
+            y = 0
+        if 1900 < y <= 2100:
+            years.append(y)
+    cover = next((r.get("cover_image") for r in res if r.get("cover_image") and "spacer.gif" not in r["cover_image"]),
+                 None)
+    comm = [r.get("community") or {} for r in res]
+    return {"v": VERSION, "styles": [s for s, _ in styles.most_common(6)], "genres": [g for g, _ in genres.most_common(3)],
+            "label": labels.most_common(1)[0][0] if labels else None, "year": min(years) if years else None,
+            "cover": cover, "have": max((c.get("have") or 0 for c in comm), default=0),
+            "want": max((c.get("want") or 0 for c in comm), default=0)}
