@@ -402,9 +402,15 @@ class Suggester:
         self.by_name: dict[tuple[str, str], list[int]] = defaultdict(list)
         self.by_artist: dict[str, list[int]] = defaultdict(list)
         self.style_of: dict[int, str | None] = {}
+        self.artist_of: dict[int, str] = {}
         for tid, t in lib._by_id.items():
             a = norm_artist(t.artist)
-            self.by_name[(a, norm_title(t.title))].append(tid)
+            title = t.title
+            if not a and " - " in title:  # "Artist - Title" in the title, no artist tag
+                guess, title = title.split(" - ", 1)
+                a = norm_artist(guess)
+            self.artist_of[tid] = a
+            self.by_name[(a, norm_title(title))].append(tid)
             if a:
                 self.by_artist[a].append(tid)
             self.style_of[tid] = family(t.genre)
@@ -473,22 +479,25 @@ class Suggester:
             return {"seed": None, "items": [], "lastfm": "ok", "source": self.lastfm.source}
         seed = lib._by_id[seed_id]
         seed_key = self.key_of.get(seed_id, 0)
-        seed_artist = norm_artist(seed.artist)
+        seed_artist = self.artist_of.get(seed_id) or norm_artist(seed.artist)
         seed_style = self.style_of.get(seed_id)
         seed_energy = self.energy_of.get(seed_id)
 
         # affinity sources: {id: [score, reasons]}
         cand: dict[int, list] = defaultdict(lambda: [0.0, []])
         states = []
-        if seed.artist:
-            states.append(self.lastfm.want("track.getsimilar", seed.artist, seed.title))
-            states.append(self.lastfm.want("artist.getsimilar", seed.artist, hint=seed.title))
-            for it in self.lastfm.cached("track.getsimilar", seed.artist, seed.title) or []:
+        q_artist, q_title = seed.artist, seed.title
+        if not q_artist and " - " in q_title:
+            q_artist, q_title = (x.strip() for x in q_title.split(" - ", 1))
+        if q_artist:
+            states.append(self.lastfm.want("track.getsimilar", q_artist, q_title))
+            states.append(self.lastfm.want("artist.getsimilar", q_artist, hint=q_title))
+            for it in self.lastfm.cached("track.getsimilar", q_artist, q_title) or []:
                 for tid in self.by_name.get((norm_artist(it["artist"]), norm_title(it["title"])), []):
                     c = cand[tid]
                     c[0] = max(c[0], 0.5 + 0.5 * it["match"])
                     c[1].append(f"{self.lastfm.source}: similar track")
-            for it in (self.lastfm.cached("artist.getsimilar", seed.artist) or [])[:60]:
+            for it in (self.lastfm.cached("artist.getsimilar", q_artist) or [])[:60]:
                 for tid in self.by_artist.get(norm_artist(it["artist"]), []):
                     c = cand[tid]
                     c[0] = max(c[0], 0.25 + 0.35 * it["match"])
@@ -503,11 +512,12 @@ class Suggester:
             for tid in self.by_artist.get(seed_artist, []):
                 if tid != seed_id and tid not in cand:
                     cand[tid] = [0.3, ["same artist"]]
-            if seed.genre or seed_style:
+            genre_ok = family(seed.genre) is not None  # not "Other", "Unclassifiable"…
+            if genre_ok or seed_style:
                 for tid, t in lib._by_id.items():
                     if tid in cand or tid == seed_id:
                         continue
-                    if seed.genre and t.genre == seed.genre:
+                    if genre_ok and t.genre == seed.genre:
                         cand[tid] = [0.12, ["same genre"]]
                     elif seed_style and self.style_of.get(tid) == seed_style:
                         cand[tid] = [0.08, ["same style"]]
@@ -524,7 +534,8 @@ class Suggester:
             mix = sum(parts) / len(parts) if parts else 0.5
             ss = style_score(seed_style, self.style_of.get(tid))
             es = energy_score(seed_energy, self.energy_of.get(tid), energy)
-            score = (aff * (1 - MIX_WEIGHT + MIX_WEIGHT * mix) + (0.05 if seed.genre and t.genre == seed.genre else 0)) \
+            same_genre = t.genre == seed.genre and family(seed.genre) is not None
+            score = (aff * (1 - MIX_WEIGHT + MIX_WEIGHT * mix) + (0.05 if same_genre else 0)) \
                 * ss * es
             items.append((score, tid, t, reasons, bs, ks, ss, es))
         items.sort(key=lambda x: -x[0])
