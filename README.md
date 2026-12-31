@@ -33,7 +33,9 @@ itself). The findings are written up in [`docs/`](docs) for anyone working on th
 | iTunes playlists → Mixxx | works |
 | Shared hot list | protocol documented, the player keeps it to itself |
 | USB export (Engine library on a USB drive, written from Mixxx) | not yet: the database format is documented, the writer is not done |
-| Analysis files (`.DDJMEMO`) for tracks never seen by Engine | not yet; such tracks may load without waveform / beat grid |
+| Analysis files (`.DDJMEMO`) for tracks never seen by Engine, from Mixxx's analysis | works |
+| Suggestions: similar tracks, your playlists, style, energy, BPM, key | works |
+| Energy level (1–5) per track | works |
 
 Developed and tested on the SC2900. Reports from SC3900 owners are very welcome.
 
@@ -105,8 +107,10 @@ The UI is in English, or Italian if your browser asks for it (`?lang=en` / `?lan
 ### Suggestions
 
 **✦ Suggested** in the sidebar lists tracks from your library to play after a deck's track, each with the
-reason: similar according to ListenBrainz (or Last.fm), next to it in one of your playlists (history included), BPM and harmonically
-compatible key (Camelot). Tracks already loaded are left out. They are made on request: press **✦ Suggest** on a
+reason: similar according to ListenBrainz (or Last.fm), next to it in one of your playlists (history included), same
+label, BPM and harmonically compatible key (Camelot). They keep to the track's style (house with house, pop with pop)
+and energy: **↓ = ↑** in the suggestions bar asks for a step calmer, the same, or a step up. At most two tracks per
+artist. Tracks already loaded are left out. They are made on request: press **✦ Suggest** on a
 deck's card and the list is made for the track on that deck, shown here and sent to the decks. It stays as it is
 while you explore it, until you press ✦ again.
 
@@ -122,6 +126,22 @@ home (about 2 s an artist; stop and resume at will):
 ```sh
 sclink suggest-cache --root ~/Music
 ```
+
+### Energy
+
+`sclink energy --root ~/Music` gives every track an energy level from 1 (calm) to 5 (peak time), relative to your
+library (about a fifth of the tracks per level), from the audio: loudness, weight and punch of kick and bass, how
+regular the beat is, and BPM. It decodes every file once (about 2 hours for 18,000 tracks on 6 cores; stop and resume
+at will; later runs only do new or changed files). The web UI shows it as the ⚡ column, with a filter. Needs `ffmpeg`.
+
+### Styles, labels and years from Discogs (optional)
+
+Genre tags are often coarse ("Dance", "Electronic") or missing. With a free [Discogs](https://www.discogs.com) account,
+make a personal access token (Settings → Developers), save it in `~/.config/sclink/discogs.token`, and run
+`sclink styles --root ~/Music`: it looks up the electronic tracks and those without a genre (`--all` for every track)
+and keeps their styles (Deep House, Italo-Disco…), label, original year, cover address and popularity. Artist and title
+are sent to Discogs; 60 lookups a minute, so a few hours for a large library, resumable. Suggestions then use the
+styles and the label, and the **Year** column shows the original year (the earliest of Discogs' and the tag's).
 
 ### Analysis files for new tracks
 
