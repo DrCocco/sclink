@@ -36,6 +36,7 @@ log = logging.getLogger("pclink.suggest")
 
 LASTFM_URL = "https://ws.audioscrobbler.com/2.0/"
 CACHE_DAYS = 90
+PER_ARTIST = 2  # at most this many tracks of one artist, while there are others to suggest
 MIX_WEIGHT = 0.5  # how much mixability scales affinity (0 = ignore, 1 = unmixable tracks drop to zero)
 
 
@@ -494,6 +495,20 @@ class Suggester:
         p = styles.cache_path()
         return styles.Cache(p).all() if p.exists() else {}
 
+    def _item(self, tid, t, reasons, bs, ks, es, seed_energy, score) -> dict:
+        why = list(dict.fromkeys(reasons))
+        if any(w.endswith("similar track") for w in why):  # implies the artist is similar too
+            why = [w for w in why if not w.endswith("similar artist")]
+        if bs is not None and bs >= 0.75:
+            why.append("BPM")
+        if ks is not None and ks >= 0.8:
+            why.append("key")
+        if es >= 0.99 and seed_energy:
+            why.append("energy")
+        return {"path": t.path, "title": t.title, "artist": t.artist, "album": t.album, "genre": t.genre,
+                "bpm": t.bpm, "key": camelot_name(self.key_of.get(tid, 0)), "score": round(score, 3),
+                "energy": self.energy_of.get(tid), "style": self.style_of.get(tid), "why": why}
+
     def info(self) -> tuple[dict[int, int], dict[int, dict]]:
         """Energy level and Discogs answer per track id."""
         self._index()
@@ -536,7 +551,8 @@ class Suggester:
                     if s > out.get(tid, (0, ""))[0]:
                         out[tid] = (s, name)
             for cid, name in con.execute(
-                    "SELECT c.id, c.name FROM crate_tracks ct JOIN crates c ON c.id = ct.crate_id WHERE ct.track_id = ?",
+                    "SELECT c.id, c.name FROM crate_tracks ct JOIN crates c ON c.id = ct.crate_id WHERE ct.track_id = ?"
+                    " AND (SELECT COUNT(*) FROM crate_tracks x WHERE x.crate_id = c.id) <= 300",  # big crates: work lists
                     (seed,)).fetchall():
                 for (tid,) in con.execute("SELECT track_id FROM crate_tracks WHERE crate_id = ? LIMIT 400", (cid,)):
                     if tid != seed and 0.15 > out.get(tid, (0, ""))[0]:
@@ -590,7 +606,8 @@ class Suggester:
                 c = cand[tid]
                 c[0] = min(1.0, c[0] + 0.15) if c[0] else 0.3
                 c[1].append(f"label: {self.dc_info[tid]['label']}")
-        if len(cand) < n * 2:  # little affinity data: same artist, then same genre
+        artists = {self.artist_of.get(t) for t in cand}
+        if len(cand) < n * 2 or len(artists) < n:  # little affinity data, or few artists: same artist, then style
             for tid in self.by_artist.get(seed_artist, []):
                 if tid != seed_id and tid not in cand:
                     cand[tid] = [0.3, ["same artist"]]
@@ -625,28 +642,29 @@ class Suggester:
             score = (aff * (1 - MIX_WEIGHT + MIX_WEIGHT * mix) + (0.05 if same_genre else 0)) \
                 * ss * es
             items.append((score, tid, t, reasons + shared[:1], bs, ks, ss, es))
-        items.sort(key=lambda x: -x[0])
-        out = []
+        # ties (many fallbacks score the same): closer BPM first, then a shuffle that stays the same for this seed
+        items.sort(key=lambda x: (-round(x[0], 3), abs((x[2].bpm or 0) - (seed.bpm or 0)),
+                                  hash((seed_id, x[1])) & 0xFFFF))
+        out, per_artist, spare = [], defaultdict(int), []
         for score, tid, t, reasons, bs, ks, ss, es in items:
-            name = (norm_artist(t.artist), norm_title(t.title))
+            name = (self.artist_of.get(tid) or norm_artist(t.artist), norm_title(t.title))
             if name in seen_names:  # the same song in another file/version
                 continue
+            if per_artist[name[0]] >= PER_ARTIST and name[0]:
+                spare.append((score, tid, t, reasons, bs, ks, ss, es))  # only if the list stays short
+                continue
             seen_names.add(name)
-            why = list(dict.fromkeys(reasons))
-            if any(w.endswith("similar track") for w in why):  # implies the artist is similar too
-                why = [w for w in why if not w.endswith("similar artist")]
-            if bs is not None and bs >= 0.75:
-                why.append("BPM")
-            if ks is not None and ks >= 0.8:
-                why.append("key")
-            if es >= 0.99 and seed_energy:
-                why.append("energy")
-            out.append({"path": t.path, "title": t.title, "artist": t.artist, "album": t.album, "genre": t.genre,
-                        "bpm": t.bpm, "key": camelot_name(self.key_of.get(tid, 0)), "score": round(score, 3),
-                        "energy": self.energy_of.get(tid), "style": self.style_of.get(tid),
-                        "why": why})
+            per_artist[name[0]] += 1
+            out.append(self._item(tid, t, reasons, bs, ks, es, seed_energy, score))
             if len(out) >= n:
                 break
+        for score, tid, t, reasons, bs, ks, ss, es in spare:  # few other artists: fill up
+            if len(out) >= n:
+                break
+            name = (self.artist_of.get(tid) or norm_artist(t.artist), norm_title(t.title))
+            if name not in seen_names:
+                seen_names.add(name)
+                out.append(self._item(tid, t, reasons, bs, ks, es, seed_energy, score))
         if "fetching" in states:
             state = "fetching"
         elif "offline" in states:
