@@ -5,8 +5,9 @@ Signals, combined into one score per candidate:
   are cached on disk, so suggestions keep working at a gig without internet.
 - The user's playlists: tracks placed next to the seed (or in the same list) in Mixxx playlists, history included.
 - Mixability: BPM close to the seed (half/double time allowed) and a harmonically compatible key (Camelot wheel).
-- Style: the genre tag grouped in families (house, techno, disco, pop, rock…); a track without a usable genre takes
-  its artist's most common family. Unrelated styles are pushed far down, so a house track gets house, not pop.
+- Style: Discogs styles when `sclink styles` looked them up, else the genre tag, grouped in families (house, techno,
+  disco, pop, rock…); a track without either takes its artist's most common family. Discogs styles in common
+  (Deep House with Deep House) lift a candidate within its family. Unrelated styles are pushed far down, so a house track gets house, not pop.
 - Energy (1-5, from `sclink energy`): the same level as the seed, or a step down / up when asked.
 
 Network calls never run on the server's event loop: a worker thread fetches Last.fm in the background and the web
@@ -110,6 +111,28 @@ def style_score(a: str | None, b: str | None) -> float:
         other = b if a == "electronic" else a
         return 0.8 if other in ELECTRONIC else UNRELATED
     return RELATED.get(frozenset((a, b)), UNRELATED)
+
+
+def discogs_family(styles: list[str], genres: list[str]) -> str | None:
+    """The family most of a track's Discogs styles fall in (the first styles count most)."""
+    votes: dict[str, float] = defaultdict(float)
+    for i, st in enumerate(styles):
+        f = family(st)
+        if f:
+            votes[f] += 1.0 / (1 + i)
+    if not votes:
+        for g in genres:  # "Electronic", "Rock", "Funk / Soul"…
+            f = family(g)
+            if f:
+                return f
+        return None
+    return max(votes, key=votes.get)
+
+
+def _dc_key(artist: str, title: str) -> str:
+    from ..styles import Cache
+
+    return Cache.key(artist, title)
 
 
 # -- energy ----------------------------------------------------------------------------------------------------
@@ -385,9 +408,11 @@ class Suggester:
         lib = self.library
         from .. import energy as _e
 
-        ep = _e.db_path()
+        from .. import styles as _s
+
+        ep, sp = _e.db_path(), _s.cache_path()
         stamp = (id(lib._by_id), len(lib._by_id), lib.db.stat().st_mtime if lib.db.exists() else 0,
-                 ep.stat().st_mtime if ep.exists() else 0)
+                 ep.stat().st_mtime if ep.exists() else 0, sp.stat().st_mtime if sp.exists() else 0)
         if self._indexed_for == stamp:
             return
         self.id_of = {t.path: i for i, t in lib._by_id.items()}
@@ -403,6 +428,8 @@ class Suggester:
         self.by_artist: dict[str, list[int]] = defaultdict(list)
         self.style_of: dict[int, str | None] = {}
         self.artist_of: dict[int, str] = {}
+        self.discogs_of: dict[int, list[str]] = {}
+        dc = self._discogs()
         for tid, t in lib._by_id.items():
             a = norm_artist(t.artist)
             title = t.title
@@ -413,7 +440,12 @@ class Suggester:
             self.by_name[(a, norm_title(title))].append(tid)
             if a:
                 self.by_artist[a].append(tid)
-            self.style_of[tid] = family(t.genre)
+            ds = dc.get(_dc_key(t.artist, t.title)) if dc else None
+            if ds and ds.get("styles"):
+                self.discogs_of[tid] = ds["styles"]
+                self.style_of[tid] = discogs_family(ds["styles"], ds.get("genres") or []) or family(t.genre)
+            else:
+                self.style_of[tid] = family(t.genre)
         # no usable genre: the artist's most common style
         for a, ids in self.by_artist.items():
             fams = [self.style_of[i] for i in ids if self.style_of[i]]
@@ -424,6 +456,15 @@ class Suggester:
                         self.style_of[i] = top
         self.energy_of = self._energy()
         self._indexed_for = stamp
+
+    @staticmethod
+    def _discogs() -> dict[str, dict]:
+        try:
+            from .. import styles
+        except ImportError:
+            return {}
+        p = styles.cache_path()
+        return styles.Cache(p).all() if p.exists() else {}
 
     def energy(self) -> dict[int, int]:
         """Energy level (1-5) per track id."""
@@ -533,11 +574,16 @@ class Suggester:
             parts = [x for x in (bs, ks) if x is not None]
             mix = sum(parts) / len(parts) if parts else 0.5
             ss = style_score(seed_style, self.style_of.get(tid))
+            shared = []
+            if seed_id in self.discogs_of and tid in self.discogs_of:
+                a, b = self.discogs_of[seed_id], self.discogs_of[tid]
+                shared = [x for x in a if x in b]
+                ss *= 0.85 + 0.15 * len(shared) / max(1, len(set(a) | set(b))) * 2
             es = energy_score(seed_energy, self.energy_of.get(tid), energy)
             same_genre = t.genre == seed.genre and family(seed.genre) is not None
             score = (aff * (1 - MIX_WEIGHT + MIX_WEIGHT * mix) + (0.05 if same_genre else 0)) \
                 * ss * es
-            items.append((score, tid, t, reasons, bs, ks, ss, es))
+            items.append((score, tid, t, reasons + shared[:1], bs, ks, ss, es))
         items.sort(key=lambda x: -x[0])
         out = []
         for score, tid, t, reasons, bs, ks, ss, es in items:

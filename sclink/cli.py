@@ -328,6 +328,66 @@ def cmd_energy(args) -> int:
     return 0
 
 
+def cmd_styles(args) -> int:
+    import time as _time
+
+    from . import styles
+    from .pclink.browser import Library
+    from .pclink.suggest import family
+
+    tok = styles.token()
+    if not tok:
+        print("No Discogs token: make one at https://www.discogs.com/settings/developers and save it in "
+              "~/.config/sclink/discogs.token", file=sys.stderr)
+        return 1
+    lib = Library([Path(r).expanduser() for r in args.root], Path(args.mixxx_db).expanduser() if args.mixxx_db else None)
+    cache = styles.Cache()
+    have = set(cache.all())
+    seen, todo = set(), []
+    excl = [e.lower() for e in args.exclude or ()]
+    for t in lib.all_tracks():
+        artist, title = t.artist, t.title
+        if not title or any(e in t.path.lower() for e in excl):
+            continue
+        fam = family(t.genre)
+        if not args.all and fam not in (None, "electronic", "house", "techno", "disco", "dancepop", "trance", "dnb",
+                                         "chill"):
+            continue  # pop, rock, jazz…: the genre tag is enough
+        k = cache.key(artist, title)
+        if k in have or k in seen:
+            continue
+        seen.add(k)
+        todo.append((artist, title))
+    if args.limit:
+        todo = todo[: args.limit]
+    print(f"{len(todo)} tracks to look up on Discogs (about {len(todo) * styles.SPACING / 3600:.1f} h); "
+          "stop with Ctrl+C and run again to continue")
+    found = 0
+    try:
+        for i, (artist, title) in enumerate(todo, 1):
+            t0 = _time.time()
+            for attempt in range(5):
+                try:
+                    body = styles.search(tok, artist, title)
+                    break
+                except styles.RateLimited:
+                    _time.sleep(30)
+                except OSError as e:
+                    print(f"\nDiscogs unreachable ({e}); run again later to continue", file=sys.stderr)
+                    return 1
+            else:
+                continue
+            cache.put(artist, title, body)
+            found += bool(body["styles"])
+            print(f"\r{i}/{len(todo)}, {found} with styles", end="", flush=True)
+            _time.sleep(max(0.0, styles.SPACING - (_time.time() - t0)))
+    except KeyboardInterrupt:
+        print("\nstopped; run again to continue", file=sys.stderr)
+        return 1
+    print(f"\ndone: {found} of {len(todo)} found on Discogs")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="sclink", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -415,6 +475,16 @@ def main(argv=None) -> int:
     en.add_argument("--limit", type=int, default=0, help="at most this many tracks")
     en.add_argument("--jobs", type=int, default=0, help="tracks analysed at once (default: 3/4 of the CPU cores)")
     en.set_defaults(func=cmd_energy)
+
+    sy = sub.add_parser("styles", help="look up the Discogs styles of the tracks (needs a Discogs token), so "
+                                        "suggestions keep to a style")
+    sy.add_argument("--root", action="append", required=True, help="music folder shared with the players (repeatable)")
+    sy.add_argument("--mixxx-db", help="Mixxx database (default ~/.mixxx/mixxxdb.sqlite)")
+    sy.add_argument("--exclude", action="append", help="leave out paths containing this text (repeatable)")
+    sy.add_argument("--all", action="store_true", help="every track, not only electronic music and tracks "
+                    "without a genre")
+    sy.add_argument("--limit", type=int, default=0, help="at most this many tracks")
+    sy.set_defaults(func=cmd_styles)
 
     for name, help_ in (
         ("export-usb", "build an Engine Target on a USB drive from Mixxx (TODO)"),
