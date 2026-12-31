@@ -16,6 +16,7 @@ API (JSON):
 """
 from __future__ import annotations
 
+import re
 import json
 import logging
 import sqlite3
@@ -102,15 +103,22 @@ def _err(msg: str, status: int = 400):
     return _json({"ok": False, "error": msg}, status)
 
 
+def _year(discogs, tag) -> int | str:
+    """The original year: the earliest of Discogs' and the tag's (compilations carry their own year in the tag)."""
+    m = re.match(r"\s*(\d{4})", str(tag or ""))
+    ys = [y for y in (discogs, int(m.group(1)) if m else None) if y and 1900 < y <= 2100]
+    return min(ys) if ys else ""
+
+
 def library_json(srv) -> dict:
     lib = srv.library
     ids = lib._by_id
     tracks, playlists, crates = [], [], []
     try:
-        energy_of = suggest.get(srv).energy()
+        energy_of, dc = suggest.get(srv).info()
     except Exception:
-        log.exception("energy levels")
-        energy_of = {}
+        log.exception("energy levels / Discogs")
+        energy_of, dc = {}, {}
     if lib.db.exists():
         con = sqlite3.connect(f"file:{lib.db}?mode=ro", uri=True)
         try:
@@ -121,7 +129,8 @@ def library_json(srv) -> dict:
                 if t is None:
                     continue
                 tracks.append({"id": tid, "path": t.path, "title": t.title, "artist": t.artist, "album": t.album,
-                               "genre": t.genre, "bpm": t.bpm, "key": key or "", "year": year or "",
+                               "genre": t.genre, "bpm": t.bpm, "key": key or "",
+                               "year": _year(dc.get(tid, {}).get("year"), year), "label": dc.get(tid, {}).get("label") or "",
                                "duration": round(dur or 0), "rating": rating or 0, "played": played or 0,
                                "energy": energy_of.get(tid, 0)})
             for pid, name in con.execute("SELECT id, name FROM Playlists WHERE hidden = 0 ORDER BY name COLLATE NOCASE"):
@@ -305,7 +314,7 @@ const IT = {
   "Choose the now playing options and get the address for OBS": "Scegli le opzioni del now playing e copia l'indirizzo per OBS", "no player linked": "nessun lettore collegato",
   "Search title, artist, album…": "Cerca titolo, artista, album…", "All genres": "Tutti i generi", "from": "da", "to": "a",
   "All keys": "Tutte le key", "Clear": "Azzera", "Re-read the Mixxx database": "Rilegge il database di Mixxx",
-  "Energy": "Energia", "Any energy": "Ogni energia", "Energy: 1 calm … 5 peak time": "Energia: 1 calma … 5 picco",
+  "Year": "Anno", "Energy": "Energia", "Any energy": "Ogni energia", "Energy: 1 calm … 5 peak time": "Energia: 1 calma … 5 picco",
   "Energy of the suggestions": "Energia dei suggerimenti", "Calmer: a step down": "Calma: un gradino sotto",
   "Same energy": "Stessa energia", "Lift: a step up": "Alza: un gradino sopra",
   "Title": "Titolo", "Artist": "Artista", "Genre": "Genere", "Time": "Durata", "Played": "Suonata",
@@ -491,7 +500,7 @@ const COLS = [
   {k: "marks", t: "", cls: "marks", nosort: true}, {k: "cover", t: "", cls: "cover", nosort: true},
   {k: "title", t: L("Title"), cls: "title"}, {k: "artist", t: L("Artist")}, {k: "album", t: "Album"},
   {k: "genre", t: L("Genre")}, {k: "bpm", t: "BPM", cls: "num"}, {k: "key", t: "Key"},
-  {k: "energy", t: "⚡", cls: "num energy"},
+  {k: "energy", t: "⚡", cls: "num energy"}, {k: "year", t: L("Year"), cls: "num"},
   {k: "duration", t: L("Time"), cls: "num"}, {k: "played", t: L("Played"), cls: "num"},
   {k: "why", t: L("Why"), cls: "why", suggest: true},
 ];
@@ -612,7 +621,7 @@ function applyFilters(list) {
   const en = t => !ev || (ev === "-2" ? t.energy && t.energy <= 2 : ev === "+4" ? t.energy >= 4 : t.energy === Number(ev));
   const lo = Number($("bpmMin").value) || 0, hi = Number($("bpmMax").value) || 0;
   return list.filter(t => t && en(t) && (!g || t.genre === g) && (!k || t.key === k) && (!lo || t.bpm >= lo) && (!hi || t.bpm <= hi)
-    && q.every(w => (t.title + " " + t.artist + " " + t.album).toLowerCase().includes(w)));
+    && q.every(w => (t.title + " " + t.artist + " " + t.album + " " + (t.label || "")).toLowerCase().includes(w)));
 }
 
 function sorted(list) {
@@ -720,7 +729,7 @@ function preview(t) {
   const u = coverUrl(t.path);
   if ($("pvImg").dataset.src !== u) { $("pvImg").src = u; $("pvImg").dataset.src = u; }
   $("pvTitle").textContent = t.title;
-  $("pvSub").textContent = [t.artist, t.album, t.bpm ? t.bpm + " BPM" : "", t.key].filter(Boolean).join(" · ");
+  $("pvSub").textContent = [t.artist, t.album, t.label, t.year, t.bpm ? t.bpm + " BPM" : "", t.key].filter(Boolean).join(" · ");
 }
 $("rows").addEventListener("mouseover", e => {
   const tr = e.target.closest("tr"); if (tr) preview(view[Number(tr.dataset.i)]);

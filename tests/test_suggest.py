@@ -139,3 +139,11 @@ def test_energy_modes():
     assert e(3, 2, "down") == 1 and e(3, 4, "down") == 0.25
     assert e(5, 5, "up") == 1  # already at the top
     assert e(None, 3) == e(3, None) == 0.8
+
+
+def test_labels_that_say_something():
+    st = {1: "house", 2: "house", 3: "house", 4: "pop", 5: "rock", 6: "pop"}
+    assert suggest.label_says_something("Defected", [1, 2, 3], st)
+    assert not suggest.label_says_something("Defected", [1], st)  # one track: nothing to learn
+    assert not suggest.label_says_something("Mixed Bag", [1, 4, 5], st)  # many styles
+    assert not suggest.label_says_something("Universal Music", [1, 2, 3], st)  # a major

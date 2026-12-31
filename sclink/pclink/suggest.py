@@ -7,7 +7,9 @@ Signals, combined into one score per candidate:
 - Mixability: BPM close to the seed (half/double time allowed) and a harmonically compatible key (Camelot wheel).
 - Style: Discogs styles when `sclink styles` looked them up, else the genre tag, grouped in families (house, techno,
   disco, pop, rock…); a track without either takes its artist's most common family. Discogs styles in common
-  (Deep House with Deep House) lift a candidate within its family. Unrelated styles are pushed far down, so a house track gets house, not pop.
+  (Deep House with Deep House) lift a candidate within its family.
+- Label (from Discogs): tracks on the seed's label are candidates and get a bonus, unless the label says little about
+  the sound (majors, or labels whose tracks in the library are of many styles). Unrelated styles are pushed far down, so a house track gets house, not pop.
 - Energy (1-5, from `sclink energy`): the same level as the seed, or a step down / up when asked.
 
 Network calls never run on the server's event loop: a worker thread fetches Last.fm in the background and the web
@@ -127,6 +129,23 @@ def discogs_family(styles: list[str], genres: list[str]) -> str | None:
                 return f
         return None
     return max(votes, key=votes.get)
+
+
+MAJORS = re.compile(r"\b(universal|sony|emi|warner|columbia|polydor|virgin|atlantic|rca|epic|capitol|mercury|"
+                    r"island|parlophone|arista|bmg|ariola|decca|cbs|wea|ricordi|fonit|cgd|carosello|philips|"
+                    r"interscope|republic|ministry of sound|now that'?s what|k-tel|ddd|time records|"
+                    r"various|unknown|self.?released)\b", re.I)
+
+
+def label_says_something(label: str, ids: list[int], style_of: dict) -> bool:
+    """A label helps only if it is not a major / compilation house and most of its tracks share a style."""
+    if MAJORS.search(label) or len(ids) < 2:
+        return False
+    fams = [style_of.get(i) for i in ids if style_of.get(i)]
+    if not fams:
+        return False
+    top = max(set(fams), key=fams.count)
+    return fams.count(top) / len(fams) >= 0.6
 
 
 def _dc_key(artist: str, title: str) -> str:
@@ -429,6 +448,7 @@ class Suggester:
         self.style_of: dict[int, str | None] = {}
         self.artist_of: dict[int, str] = {}
         self.discogs_of: dict[int, list[str]] = {}
+        self.dc_info: dict[int, dict] = {}  # Discogs answer per track (label, year, cover, have, want)
         dc = self._discogs()
         for tid, t in lib._by_id.items():
             a = norm_artist(t.artist)
@@ -441,6 +461,8 @@ class Suggester:
             if a:
                 self.by_artist[a].append(tid)
             ds = dc.get(_dc_key(t.artist, t.title)) if dc else None
+            if ds:
+                self.dc_info[tid] = ds
             if ds and ds.get("styles"):
                 self.discogs_of[tid] = ds["styles"]
                 self.style_of[tid] = discogs_family(ds["styles"], ds.get("genres") or []) or family(t.genre)
@@ -455,6 +477,12 @@ class Suggester:
                     if self.style_of[i] is None:
                         self.style_of[i] = top
         self.energy_of = self._energy()
+        self.by_label: dict[str, list[int]] = defaultdict(list)
+        for tid, ds in self.dc_info.items():
+            lb = ds.get("label")
+            if lb:
+                self.by_label[lb.lower()].append(tid)
+        self.good_labels = {lb for lb, ids in self.by_label.items() if label_says_something(lb, ids, self.style_of)}
         self._indexed_for = stamp
 
     @staticmethod
@@ -465,6 +493,11 @@ class Suggester:
             return {}
         p = styles.cache_path()
         return styles.Cache(p).all() if p.exists() else {}
+
+    def info(self) -> tuple[dict[int, int], dict[int, dict]]:
+        """Energy level and Discogs answer per track id."""
+        self._index()
+        return self.energy_of, self.dc_info
 
     def energy(self) -> dict[int, int]:
         """Energy level (1-5) per track id."""
@@ -549,6 +582,14 @@ class Suggester:
             c = cand[tid]
             c[0] = min(1.0, c[0] + 0.6 * s) if c[0] else 0.6 * s
             c[1].append(f"playlist: {name}")
+        seed_label = (self.dc_info.get(seed_id, {}).get("label") or "").lower()
+        if seed_label in self.good_labels:
+            for tid in self.by_label[seed_label]:
+                if tid == seed_id:
+                    continue
+                c = cand[tid]
+                c[0] = min(1.0, c[0] + 0.15) if c[0] else 0.3
+                c[1].append(f"label: {self.dc_info[tid]['label']}")
         if len(cand) < n * 2:  # little affinity data: same artist, then same genre
             for tid in self.by_artist.get(seed_artist, []):
                 if tid != seed_id and tid not in cand:
